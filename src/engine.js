@@ -2,7 +2,22 @@
 const MB = Mediabunny, SR = 48000;
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* 0초 쉬기는 메시지로 한다. 타이머는 다른 탭을 보는 동안 1초에 한 번으로 늦춰진다. */
+const YLD = new MessageChannel(), yq = []; YLD.port1.onmessage = () => yq.shift()?.();
+const sleep = ms => new Promise(r => { if (ms) setTimeout(r, ms); else { yq.push(r); YLD.port2.postMessage(0); } });
+/* 일꾼을 여럿 두고 CPU 코어를 나눠 쓴다 */
+const CORES = navigator.hardwareConcurrency || 4, MEM = navigator.deviceMemory || 8;
+class Pool {
+  constructor() { this.all = []; this.free = []; this.q = []; }
+  own(w) { this.all.push(w); return w; }
+  put(w) { if (this.dead) return w.terminate(); if (!this.all.includes(w)) return; const r = this.q.shift(); r ? r[0](w) : this.free.push(w); }
+  drop(w) { w.terminate(); this.all = this.all.filter(x => x !== w); this.free = this.free.filter(x => x !== w); }
+  trim(n) { while (this.all.length > n && this.free.length) this.drop(this.free.at(-1)); }
+  async use(fn) { if (this.dead) throw new Error('취소'); const w = this.free.shift() || await new Promise((r, j) => this.q.push([r, j])); try { return await fn(w); } finally { this.put(w); } }
+  stop() { this.dead = true; for (const w of this.all) { w.terminate(); w.rej?.(new Error('취소')); } for (const r of this.q) r[1](new Error('취소')); this.all = []; this.free = []; this.q = []; }
+}
+/* 목록을 n개씩 함께 처리한다. 하나라도 실패하면 새로 시작하지 않는다. */
+async function eachOf(list, n, fn) { let i = 0, bad = false; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length && !bad) { const k = i++; try { await fn(list[k], k); } catch (e) { bad = true; throw e; } } })); }
 const mkCanvas = (w, h) => Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) });
 
 /* ───────── 미디어 자산 ───────── */
@@ -379,7 +394,7 @@ function putFrame(g, W, H, f, c, prog, hits) {
   if (!f) return;
   const fl = [c.br !== 1 && `brightness(${c.br})`, c.ct !== 1 && `contrast(${c.ct})`, c.sat !== 1 && `saturate(${c.sat})`, LOOKS[c.look]?.[1]].filter(Boolean).join(' ') || 'none';
   const q = c.rot % 180 ? [H, W] : [W, H];
-  if (c.fit === 'blur') { const k = 24, b = putFrame.b ||= mkCanvas(1, 1); b.width = W / k; b.height = H / k; const bg = b.getContext('2d'), s = Math.max(b.width / f.w, b.height / f.h) * 1.15; bg.filter = 'blur(2px)'; f.draw(bg, (b.width - f.w * s) / 2, (b.height - f.h * s) / 2, f.w * s, f.h * s); g.save(); g.imageSmoothingQuality = 'high'; g.filter = 'brightness(.7)'; g.drawImage(b, 0, 0, W, H); g.restore(); }
+  if (c.fit === 'blur') { const k = 24, b = putFrame.b ||= mkCanvas(1, 1); b.width = W / k; b.height = H / k; const bg = b.getContext('2d'), s = Math.max(b.width / f.w, b.height / f.h) * 1.15; bg.filter = 'blur(2px)'; f.draw(bg, (b.width - f.w * s) / 2, (b.height - f.h * s) / 2, f.w * s, f.h * s); bg.filter = 'none'; bg.fillStyle = 'rgba(0,0,0,.3)'; bg.fillRect(0, 0, b.width, b.height); g.save(); g.imageSmoothingQuality = 'high'; g.drawImage(b, 0, 0, W, H); g.restore(); }
   let s = (c.fit === 'cover' ? Math.max : Math.min)(q[0] / f.w, q[1] / f.h) * c.scale;
   if (c.zoom === 'in') s *= 1 + .14 * prog; if (c.zoom === 'out') s *= 1.14 - .14 * prog;
   const w = f.w * s, h = f.h * s, cx = W * (.5 + c.x), cy = H * (.5 + c.y);

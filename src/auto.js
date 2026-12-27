@@ -44,7 +44,8 @@ async function trackMask(id) {
       seek(px0, py0, R, st, [k]); seek(bx, by, st, Math.max(1, st / 3), [bz * .96, bz, bz * 1.04]);
       if (best < .75) seek(cx, cy, R * 1.6, st, [k]), seek(bx, by, st, Math.max(1, st / 3), [bz]);
       if (best < .45) { if (++bad > 6) { lost = keys.length > 7 ? keys.at(-7).s : s0; keys.splice(-6); break; } } else { bad = 0; vx = (bx - cx) * .6; vy = (by - cy) * .6; cx = bx; cy = by; k = clamp(bz, .3, 3.5); if (best > .7) { const q = grab(px, k, cx, cy); let e = 0; tpl = tpl.map((v, i) => { const z = v * .85 + q[i] * .15; e += z * z; return z; }); e = Math.sqrt(e); tpl = tpl.map(v => v / e); } }
-      keys.push({ s, x: cx / W - .5, y: cy / H - .5, w: r.w * k * 1.12, h: r.h * k * 1.12 }); // 여유를 두고 덮는다 if (++n % 6 === 0) { jobSay(`가린 곳 따라가는 중 ${fmt(s - s0)} / ${fmt(end - s0)}`, (s - s0) / (end - s0 || 1)); await sleep(0); }
+      keys.push({ s, x: cx / W - .5, y: cy / H - .5, w: r.w * k * 1.12, h: r.h * k * 1.12 }); // 여유를 두고 덮는다
+      if (++n % 6 === 0) { jobSay(`가린 곳 따라가는 중 ${fmt(s - s0)} / ${fmt(end - s0)}`, (s - s0) / (end - s0 || 1)); await sleep(0); }
     }
   });
   if (keys.length < 2) return toast('움직임을 찾지 못했습니다. 가릴 대상이 잘 보이는 장면에서 다시 눌러 주세요.', true);

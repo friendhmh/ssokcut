@@ -149,7 +149,22 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 const MB = Mediabunny, SR = 48000;
 const uid = () => Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* 0초 쉬기는 메시지로 한다. 타이머는 다른 탭을 보는 동안 1초에 한 번으로 늦춰진다. */
+const YLD = new MessageChannel(), yq = []; YLD.port1.onmessage = () => yq.shift()?.();
+const sleep = ms => new Promise(r => { if (ms) setTimeout(r, ms); else { yq.push(r); YLD.port2.postMessage(0); } });
+/* 일꾼을 여럿 두고 CPU 코어를 나눠 쓴다 */
+const CORES = navigator.hardwareConcurrency || 4, MEM = navigator.deviceMemory || 8;
+class Pool {
+  constructor() { this.all = []; this.free = []; this.q = []; }
+  own(w) { this.all.push(w); return w; }
+  put(w) { if (this.dead) return w.terminate(); if (!this.all.includes(w)) return; const r = this.q.shift(); r ? r[0](w) : this.free.push(w); }
+  drop(w) { w.terminate(); this.all = this.all.filter(x => x !== w); this.free = this.free.filter(x => x !== w); }
+  trim(n) { while (this.all.length > n && this.free.length) this.drop(this.free.at(-1)); }
+  async use(fn) { if (this.dead) throw new Error('취소'); const w = this.free.shift() || await new Promise((r, j) => this.q.push([r, j])); try { return await fn(w); } finally { this.put(w); } }
+  stop() { this.dead = true; for (const w of this.all) { w.terminate(); w.rej?.(new Error('취소')); } for (const r of this.q) r[1](new Error('취소')); this.all = []; this.free = []; this.q = []; }
+}
+/* 목록을 n개씩 함께 처리한다. 하나라도 실패하면 새로 시작하지 않는다. */
+async function eachOf(list, n, fn) { let i = 0, bad = false; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length && !bad) { const k = i++; try { await fn(list[k], k); } catch (e) { bad = true; throw e; } } })); }
 const mkCanvas = (w, h) => Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) });
 
 /* ───────── 미디어 자산 ───────── */
@@ -526,7 +541,7 @@ function putFrame(g, W, H, f, c, prog, hits) {
   if (!f) return;
   const fl = [c.br !== 1 && `brightness(${c.br})`, c.ct !== 1 && `contrast(${c.ct})`, c.sat !== 1 && `saturate(${c.sat})`, LOOKS[c.look]?.[1]].filter(Boolean).join(' ') || 'none';
   const q = c.rot % 180 ? [H, W] : [W, H];
-  if (c.fit === 'blur') { const k = 24, b = putFrame.b ||= mkCanvas(1, 1); b.width = W / k; b.height = H / k; const bg = b.getContext('2d'), s = Math.max(b.width / f.w, b.height / f.h) * 1.15; bg.filter = 'blur(2px)'; f.draw(bg, (b.width - f.w * s) / 2, (b.height - f.h * s) / 2, f.w * s, f.h * s); g.save(); g.imageSmoothingQuality = 'high'; g.filter = 'brightness(.7)'; g.drawImage(b, 0, 0, W, H); g.restore(); }
+  if (c.fit === 'blur') { const k = 24, b = putFrame.b ||= mkCanvas(1, 1); b.width = W / k; b.height = H / k; const bg = b.getContext('2d'), s = Math.max(b.width / f.w, b.height / f.h) * 1.15; bg.filter = 'blur(2px)'; f.draw(bg, (b.width - f.w * s) / 2, (b.height - f.h * s) / 2, f.w * s, f.h * s); bg.filter = 'none'; bg.fillStyle = 'rgba(0,0,0,.3)'; bg.fillRect(0, 0, b.width, b.height); g.save(); g.imageSmoothingQuality = 'high'; g.drawImage(b, 0, 0, W, H); g.restore(); }
   let s = (c.fit === 'cover' ? Math.max : Math.min)(q[0] / f.w, q[1] / f.h) * c.scale;
   if (c.zoom === 'in') s *= 1 + .14 * prog; if (c.zoom === 'out') s *= 1.14 - .14 * prog;
   const w = f.w * s, h = f.h * s, cx = W * (.5 + c.x), cy = H * (.5 + c.y);
@@ -644,6 +659,8 @@ const AI = {
   lib: () => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(JSON.parse(document.getElementById('tf-lib').textContent)),
   make(body) { return new Worker(URL.createObjectURL(new Blob([`let M;const progress=(()=>{const files={};return p=>{if(p.status==='progress'&&p.total){files[p.file]=[p.loaded,p.total];let a=0,b=0;for(const f in files){a+=files[f][0];b+=files[f][1]}postMessage({prog:a/b,mb:b/1e6})}}})();
 onmessage=async e=>{try{if(!self.T){self.T=await import(${JSON.stringify(AI.lib())});T.env.allowLocalModels=false;T.env.useWasmCache=false;T.env.remoteHost='${AI.host}'}const m=e.data;${body}}catch(x){postMessage({err:String(x&&x.message||x)})}}`], { type: 'text/javascript' }))); },
+  /* 첫 일꾼이 받은 모델이 보관함에 들어갈 때까지 기다린다. 나머지 일꾼이 같은 것을 또 내려받지 않게 한다. */
+  async kept(id, n) { try { const c = await caches.open('transformers-cache'); for (let i = 0; i < 40; i++) { if ((await c.keys()).filter(r => r.url.includes(id) && r.url.endsWith('.onnx')).length >= n) return; await sleep(250); } } catch { } },
   ask(w, msg, onProg, tr) { return new Promise((res, rej) => { w.rej = rej; w.onerror = e => rej(new Error(e.message || 'AI를 시작하지 못했습니다.')); w.onmessage = ({ data: d }) => d.prog !== undefined ? onProg?.(d) : d.err ? rej(new Error(d.err)) : res(d); w.postMessage(msg, tr || []); }); },
 };
 const TTS = {
@@ -676,7 +693,7 @@ const STT = {
     small: { name: '정확하게', size: '약 250~300MB', id: 'onnx-community/whisper-small_timestamped' },
     turbo: { name: '가장 정확하게', size: '약 760MB, 그래픽카드 필요', id: 'onnx-community/whisper-large-v3-turbo_timestamped', gpu: true },
   },
-  w: null, key: '', n: 0,
+  pool: null, key: '',
   async gpu() { try { return !!(await navigator.gpu?.requestAdapter()); } catch { return false; } },
   worker() {
     const code = `let pipe;
@@ -684,13 +701,26 @@ onmessage=async e=>{const m=e.data;try{
  if(m.load){const {pipeline,env}=await import(${JSON.stringify(AI.lib())});env.allowLocalModels=false;env.useWasmCache=false;env.remoteHost='${AI.host}';const files={};
   pipe=await pipeline('automatic-speech-recognition',m.load,{device:m.device,dtype:m.device==='webgpu'?{encoder_model:'q4',decoder_model_merged:'q4'}:'q8',progress_callback:p=>{if(p.status==='progress'&&p.total){files[p.file]=[p.loaded,p.total];let a=0,b=0;for(const f in files){a+=files[f][0];b+=files[f][1]}postMessage({prog:a/b,mb:b/1e6})}}});
   postMessage({ready:1})}
- else{const o=await pipe(m.audio,{language:m.lang,task:'transcribe',return_timestamps:'word'});postMessage({id:m.id,chunks:o.chunks,text:o.text})}
-}catch(x){postMessage({err:String(x&&x.message||x),id:m.id})}}`;
+ else{const o=await pipe(m.audio,{language:m.lang,task:'transcribe',return_timestamps:'word'});postMessage({chunks:o.chunks,text:o.text})}
+}catch(x){postMessage({err:String(x&&x.message||x)})}}`;
     return new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
   },
-  stop() { this.w?.terminate(); this.w = null; this.key = ''; this.rej?.(new Error('취소')); this.rej = null; },
-  ask(msg, onProg, tr) { return new Promise((res, rej) => { this.rej = rej; this.w.onerror = e => rej(new Error(e.message || '음성 인식기를 시작하지 못했습니다.')); this.w.onmessage = ({ data: d }) => { if (d.prog !== undefined) onProg?.(d); else { this.rej = null; d.err ? rej(new Error(d.err)) : res(d); } }; this.w.postMessage(msg, tr || []); }); },
-  async load(m, device, onProg) { const k = m + device; if (this.key === k && this.w) return; this.stop(); this.w = this.worker(); await this.ask({ load: this.MODELS[m].id, device }, onProg); this.key = k; },
+  stop() { clearTimeout(this.idle); this.pool?.stop(); this.pool = null; this.key = ''; },
+  /* 그래픽카드로 돌릴 때는 하나, CPU로 돌릴 때는 코어와 메모리에 맞춰 여럿 */
+  count(m, device) { return device === 'webgpu' ? 1 : clamp(CORES >> 1, 1, MEM < 8 ? (m === 'base' ? 2 : 1) : m === 'base' ? 4 : 3); },
+  async load(m, device, onProg) {
+    clearTimeout(this.idle); const k = m + device, id = this.MODELS[m].id, n = this.count(m, device); if (this.key !== k || !this.pool) { this.stop(); const P = this.pool = new Pool(), w = P.own(this.worker()); await AI.ask(w, { load: id, device }, onProg); P.put(w); this.key = k; }
+    const P = this.pool; if (P.all.length < n) AI.kept(id, 2).then(() => { while (!P.dead && P.all.length < n) { const w = P.own(this.worker()); AI.ask(w, { load: id, device }).then(() => P.put(w), e => { if (!P.dead) { console.warn(e); P.drop(w); } }); } });
+  },
+  /* 할 일마다 d: 길이(초), audio(): 16kHz 소리, got(결과). 그래픽카드가 느리면 가벼운 모델로 바꾸고 기억한다. */
+  async run(tasks, { model, device, onProg, check }) {
+    await this.load(model, device, onProg); let left = tasks.reduce((q, t) => q + t.d, 0), slow = 0;
+    try { await eachOf(tasks, this.count(model, device), async (t, i) => {
+      check(); const au = await t.audio(), P = this.pool; if (!P) throw new Error('취소'); let t0; const r = await P.use(w => { t0 = performance.now(); return AI.ask(w, { audio: au, lang: SO.lang }, null, [au.buffer]); }); left -= t.d; t.got(r);
+      if (model === 'turbo' && !SO.pick && i) { slow = (performance.now() - t0) / 1000 > t.d * .5 ? slow + 1 : 0; if (slow === 2) { keep('stt', 'small'); if (left > 120) { model = SO.model = 'small'; await this.load(model, device, onProg); } } }
+    }); } finally { this.idle = setTimeout(() => this.pool?.trim(1), 60000); }
+    return model;
+  },
   /* 48kHz → 16kHz */
   down(L, R) { const T = 31, h = Float32Array.from({ length: T }, (_, i) => { const x = i - 15; return (x ? Math.sin(Math.PI * x / 3.2) / (Math.PI * x) : 1 / 3.2) * (.54 + .46 * Math.cos(Math.PI * x / 15)); }), n = L.length / 3 | 0, o = new Float32Array(n); for (let i = 0; i < n; i++) { let s = 0; for (let j = 0; j < T; j++) { const k = i * 3 + j - 15; if (k >= 0 && k < L.length) s += (L[k] + R[k]) * h[j]; } o[i] = s / 2; } return o; },
   /* 말소리 구간을 25초 이하 덩어리로 묶는다. 조용한 곳은 건너뛴다. */
@@ -1130,7 +1160,8 @@ async function trackMask(id) {
       seek(px0, py0, R, st, [k]); seek(bx, by, st, Math.max(1, st / 3), [bz * .96, bz, bz * 1.04]);
       if (best < .75) seek(cx, cy, R * 1.6, st, [k]), seek(bx, by, st, Math.max(1, st / 3), [bz]);
       if (best < .45) { if (++bad > 6) { lost = keys.length > 7 ? keys.at(-7).s : s0; keys.splice(-6); break; } } else { bad = 0; vx = (bx - cx) * .6; vy = (by - cy) * .6; cx = bx; cy = by; k = clamp(bz, .3, 3.5); if (best > .7) { const q = grab(px, k, cx, cy); let e = 0; tpl = tpl.map((v, i) => { const z = v * .85 + q[i] * .15; e += z * z; return z; }); e = Math.sqrt(e); tpl = tpl.map(v => v / e); } }
-      keys.push({ s, x: cx / W - .5, y: cy / H - .5, w: r.w * k * 1.12, h: r.h * k * 1.12 }); // 여유를 두고 덮는다 if (++n % 6 === 0) { jobSay(`가린 곳 따라가는 중 ${fmt(s - s0)} / ${fmt(end - s0)}`, (s - s0) / (end - s0 || 1)); await sleep(0); }
+      keys.push({ s, x: cx / W - .5, y: cy / H - .5, w: r.w * k * 1.12, h: r.h * k * 1.12 }); // 여유를 두고 덮는다
+      if (++n % 6 === 0) { jobSay(`가린 곳 따라가는 중 ${fmt(s - s0)} / ${fmt(end - s0)}`, (s - s0) / (end - s0 || 1)); await sleep(0); }
     }
   });
   if (keys.length < 2) return toast('움직임을 찾지 못했습니다. 가릴 대상이 잘 보이는 장면에서 다시 눌러 주세요.', true);
@@ -1154,15 +1185,15 @@ const readOne = id => withJob('읽기', async () => { const o = find(id), text =
 
 /* 쇼츠 따기: 긴 영상에서 고른 사람이 나온 부분만 찾아 세로 쇼츠로 만든다. 얼굴 정보는 이 PC 밖으로 나가지 않는다. */
 const FACE = {
-  ORT: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/', w: null, n: 0, wait: new Map(),
+  ORT: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/', pool: null, ready: null, n: clamp(CORES - 1, 1, MEM < 8 ? 3 : 6),
   start(onProg) {
-    if (this.w) return this.ready;
+    if (this.ready) return this.ready;
     const code = `let ort,D,S,c640,c112;const HOST=${JSON.stringify(AI.host)};
 const TP=[[38.2946,51.6963],[73.5318,51.5014],[56.0252,71.7366],[41.5493,92.3655],[70.7299,92.2041]];
 async function grab(u,base,tot){let c=null;try{c=await caches.open('hanseo-face')}catch{}let r=c&&await c.match(u);if(r)return r.arrayBuffer();r=await fetch(u);if(!r.ok)throw new Error('fetch '+r.status);const rd=r.body.getReader(),ch=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;ch.push(value);n+=value.length;postMessage({prog:Math.min(1,(base+n)/tot),mb:tot/1e6})}const b=new Blob(ch);try{await c?.put(u,new Response(b))}catch{}return b.arrayBuffer()}
-async function load(){ort=await import('${this.ORT}ort.wasm.min.mjs');ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths='${this.ORT}';ort.env.logLevel='error';const o={executionProviders:['wasm'],logSeverityLevel:3},T=38.93e6;
- D=await ort.InferenceSession.create(await grab(HOST+'opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx',0,T),o);S=await ort.InferenceSession.create(await grab(HOST+'opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx',232589,T),o);
- c640=new OffscreenCanvas(640,640).getContext('2d',{willReadFrequently:true});c112=new OffscreenCanvas(112,112).getContext('2d',{willReadFrequently:true})}
+async function load(bin){ort=await import('${this.ORT}ort.wasm.min.mjs');ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths='${this.ORT}';ort.env.logLevel='error';const o={executionProviders:['wasm'],logSeverityLevel:3},T=38.93e6;
+ bin||=[await grab(HOST+'opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx',0,T),await grab(HOST+'opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx',232589,T)];D=await ort.InferenceSession.create(bin[0],o);S=await ort.InferenceSession.create(bin[1],o);
+ c640=new OffscreenCanvas(640,640).getContext('2d',{willReadFrequently:true});c112=new OffscreenCanvas(112,112).getContext('2d',{willReadFrequently:true});return bin}
 function chw(d,n,bgr){const o=new Float32Array(n*3),a=bgr?2:0,b=bgr?0:2;for(let i=0;i<n;i++){o[i]=d[i*4+a];o[n+i]=d[i*4+1];o[2*n+i]=d[i*4+b]}return o}
 async function run(im,emb){const k=640/Math.max(im.width,im.height);c640.fillStyle='#000';c640.fillRect(0,0,640,640);c640.drawImage(im,0,0,im.width*k,im.height*k);const r=await D.run({input:new ort.Tensor('float32',chw(c640.getImageData(0,0,640,640).data,409600,true),[1,3,640,640])}),c=[];
  for(const s of[8,16,32]){const W=640/s,cl=r['cls_'+s].data,ob=r['obj_'+s].data,bb=r['bbox_'+s].data,kp=r['kps_'+s].data;for(let i=0;i<cl.length;i++){const q=Math.sqrt(Math.max(0,Math.min(1,cl[i]))*Math.max(0,Math.min(1,ob[i])));if(q<.7)continue;const X=i%W,Y=i/W|0,w=Math.exp(bb[i*4+2])*s,h=Math.exp(bb[i*4+3])*s,p=[];for(let j=0;j<5;j++)p.push([(kp[i*10+j*2]+X)*s/k,(kp[i*10+j*2+1]+Y)*s/k]);c.push({q,x:((X+bb[i*4])*s-w/2)/k,y:((Y+bb[i*4+1])*s-h/2)/k,w:w/k,h:h/k,p})}}
@@ -1171,12 +1202,15 @@ async function run(im,emb){const k=640/Math.max(im.width,im.height);c640.fillSty
   if(emb&&a.w>=22){let mx=0,my=0,ux=0,uy=0;for(let j=0;j<5;j++){mx+=a.p[j][0]/5;my+=a.p[j][1]/5;ux+=TP[j][0]/5;uy+=TP[j][1]/5}let A=0,B=0,V=0;for(let j=0;j<5;j++){const x=a.p[j][0]-mx,y=a.p[j][1]-my,u=TP[j][0]-ux,v=TP[j][1]-uy;A+=x*u+y*v;B+=x*v-y*u;V+=x*x+y*y}A/=V;B/=V;c112.setTransform(1,0,0,1,0,0);c112.fillStyle='#000';c112.fillRect(0,0,112,112);c112.imageSmoothingQuality='high';c112.setTransform(A,B,-B,A,ux-A*mx+B*my,uy-B*mx-A*my);c112.drawImage(im,0,0);c112.setTransform(1,0,0,1,0,0);
    const e=(await S.run({data:new ort.Tensor('float32',chw(c112.getImageData(0,0,112,112).data,12544,false),[1,3,112,112])}));const v=Float32Array.from(e[S.outputNames[0]].data);let n=0;for(const x of v)n+=x*x;n=Math.sqrt(n)||1;for(let i=0;i<v.length;i++)v[i]/=n;o.e=v;
    const eye=Math.hypot(a.p[0][0]-a.p[1][0],a.p[0][1]-a.p[1][1])/a.w;o.g=eye*a.q*Math.min(1,a.w/90)}out.push(o)}return out}
-onmessage=async e=>{const m=e.data;try{if(m.load){await load();postMessage({ready:1})}else{const f=await run(m.im,m.emb);m.im.close();postMessage({id:m.id,f})}}catch(x){postMessage({err:String(x&&x.message||x),id:m.id})}}`;
-    const w = this.w = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
-    return this.ready = new Promise((res, rej) => { this.fail = rej; w.onerror = e => { this.stop(); rej(new Error(e.message || '얼굴 찾기를 시작하지 못했습니다.')); }; w.onmessage = ({ data: d }) => { if (d.prog !== undefined) return onProg?.(d); if (d.ready) return res(); if (d.id) { const q = this.wait.get(d.id); this.wait.delete(d.id); d.err ? q?.[1](new Error(d.err)) : q?.[0](d.f); } else if (d.err) { this.stop(); rej(new Error(d.err)); } }; w.postMessage({ load: 1 }); });
+onmessage=async e=>{const m=e.data;try{if(m.load){const bin=await load(m.bin);postMessage(m.bin?{}:{bin})}else{const f=await run(m.im,m.emb);m.im.close();postMessage({f})}}catch(x){postMessage({err:String(x&&x.message||x)})}}`;
+    const P = this.pool = new Pool(), make = () => P.own(new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))));
+    return this.ready = (async () => {
+      try { const w = make(), { bin } = await AI.ask(w, { load: 1 }, onProg); P.put(w); for (let i = 1; i < this.n; i++) { const x = make(); AI.ask(x, { load: 1, bin }).then(() => P.put(x), () => P.dead || P.drop(x)); } }
+      catch (e) { if (this.pool === P) this.stop(); throw e; }
+    })();
   },
-  stop() { this.w?.terminate(); this.w = null; for (const q of this.wait.values()) q[1](new Error('취소')); this.wait.clear(); this.fail?.(new Error('취소')); },
-  async at(f, a, emb = true) { const k = Math.min(1, 1280 / a.w), c = new OffscreenCanvas(a.w * k | 0, a.h * k | 0); f.draw(c.getContext('2d'), 0, 0, c.width, c.height); f.close(); const im = c.transferToImageBitmap(), id = ++this.n; return new Promise((r, j) => { this.wait.set(id, [r, j]); this.w.postMessage({ id, im, emb }, [im]); }); },
+  stop() { this.pool?.stop(); this.pool = this.ready = null; },
+  async at(f, a, emb = true) { const k = Math.min(1, 1280 / a.w), c = new OffscreenCanvas(a.w * k | 0, a.h * k | 0); f.draw(c.getContext('2d'), 0, 0, c.width, c.height); f.close(); const im = c.transferToImageBitmap(); if (!this.pool) throw new Error('취소'); return (await this.pool.use(w => AI.ask(w, { im, emb }, null, [im]))).f; },
 };
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }, unit = v => { const n = Math.sqrt(dot(v, v)) || 1; return v.map(x => x / n); };
 const HIDE = { soft: ['조금 흐리게', 'blur', 12], blur: ['많이 흐리게', 'blur', 6], mosaic: ['모자이크', 'mosaic', 8], none: ['가리지 않기'] };
@@ -1193,8 +1227,8 @@ const scanFaces = () => withJob('나온 사람 찾기', async () => {
   if (gap <= 2.6 && ks.length) { for (const k of ks) if (!ts.length || k - ts.at(-1) >= step * .8) ts.push(k); } else for (let t = .05; t < a.dur - .05; t += step) ts.push(t);
   const scan = [], t0 = performance.now(), thumbs = []; let busyN = [], i = 0; const C = [];
   const take = (s, f, fr) => { scan.push({ s, f }); for (const x of f) if (x.e) { let b = null, bv = .4; for (const c of C) { const v = dot(c.u, x.e); if (v > bv) { bv = v; b = c; } } if (!b) C.push(b = { sum: new Float32Array(x.e.length), n: 0, best: 0, t: [] }); for (let j = 0; j < x.e.length; j++) b.sum[j] += x.e[j] * x.g; b.u = unit(b.sum); b.n++; b.t.push(s); if (x.g > b.best) { b.best = x.g; b.at = { s, ...x }; } } };
-  for await (const f of a.vs.samplesAtTimestamps(ts.map(t => t + a.off))) { const s = ts[i++]; if (!f) continue; if (job.cancel) { f.close(); break; } const p = FACE.at(f, a).then(r => take(s, r)); p.catch(() => { }); busyN.push(p); if (busyN.length > 2) await busyN.shift(); if (i % 8 === 0) { const el = (performance.now() - t0) / 1000, eta = el / i * (ts.length - i); jobSay(`얼굴 찾는 중 ${fmt(s, 0)} / ${fmt(a.dur, 0)}${el > 4 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, i / ts.length); } }
-  await Promise.all(busyN); jobCheck(); scan.sort((x, y) => x.s - y.s);
+  for await (const f of a.vs.samplesAtTimestamps(ts.map(t => t + a.off))) { const s = ts[i++]; if (!f) continue; if (job.cancel) { f.close(); break; } const p = FACE.at(f, a); p.catch(() => { }); busyN.push([s, p]); if (busyN.length > FACE.n + 1) { const [z, r] = busyN.shift(); take(z, await r); } if (i % 8 === 0) { const el = (performance.now() - t0) / 1000, eta = el / i * (ts.length - i); jobSay(`얼굴 찾는 중 ${fmt(s, 0)} / ${fmt(a.dur, 0)}${el > 4 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, i / ts.length); } }
+  for (const [z, r] of busyN) take(z, await r); jobCheck(); scan.sort((x, y) => x.s - y.s);
   for (let go = true; go;) { go = false; for (let x = 0; x < C.length && !go; x++) for (let y = x + 1; y < C.length; y++) if (dot(C[x].u, C[y].u) > .4) { const p = C[x], q = C[y]; p.sum = p.sum.map((v, j) => v + q.sum[j]); p.u = unit(p.sum); p.n += q.n; p.t.push(...q.t); if (q.best > p.best) { p.best = q.best; p.at = q.at; } C.splice(y, 1); go = true; break; } }
   const people = C.filter(c => c.n >= 2 || C.length < 4).sort((x, y) => y.n - x.n).slice(0, 12); if (!people.length) throw new Error('얼굴을 찾지 못했습니다. 얼굴이 너무 작거나 옆모습뿐일 수 있습니다.');
   jobSay('얼굴 사진을 뽑는 중', 1); for (const c of people) { const f = await a.vs.getSample(c.at.s + a.off), v = mkCanvas(120, 120), z = Math.max(c.at.w * a.w, c.at.h * a.h) * 1.7; const full = mkCanvas(a.w, a.h); f.draw(full.getContext('2d'), 0, 0, a.w, a.h); f.close(); v.getContext('2d').drawImage(full, c.at.x * a.w - z / 2, c.at.y * a.h - z / 2, z, z, 0, 0, 120, 120); c.pic = v.toDataURL('image/jpeg', .8); }
@@ -1210,18 +1244,22 @@ async function lookAt(a, s) { const f = await a.vs.getSample(clamp(s, 0, a.dur -
 
 /* 목소리 구분: 말소리를 짧게 잘라 같은 목소리끼리 묶고, 내 얼굴이 혼자 나올 때 주로 들리는 목소리를 내 것으로 본다 */
 const VOICE = {
-  w: null, stop() { this.w?.terminate(); this.w?.rej?.(new Error('취소')); this.w = null; },
-  run(xs, onProg) { this.w ||= AI.make(`if(!self.P){const id='onnx-community/wespeaker-voxceleb-resnet34-LM';self.P=await T.AutoProcessor.from_pretrained(id);M=await T.AutoModel.from_pretrained(id,{device:'wasm',dtype:'fp32',progress_callback:progress})}const o=[];for(const x of m.xs){const r=await M(await self.P(x)),q=r.logits||r.embeddings||r.last_hidden_state||Object.values(r)[0];o.push(Float32Array.from(q.data))}postMessage({o})`); return AI.ask(this.w, { xs }, onProg); },
+  pool: null, n: clamp(CORES - 1, 1, MEM < 8 ? 2 : 4), stop() { this.pool?.stop(); this.pool = null; },
+  /* 빈 소리로 모델을 먼저 불러 두고, 첫 일꾼이 준비되면 나머지를 부른다 */
+  async start(onProg) { if (this.pool) return; const P = this.pool = new Pool(), go = async f => { const w = P.own(this.make()); await AI.ask(w, { xs: [] }, f); P.put(w); return w; }; try { await go(onProg); } catch (e) { if (this.pool === P) this.stop(); throw e; } AI.kept('wespeaker', 1).then(() => { for (let i = 1; i < this.n && !P.dead; i++) go().catch(e => P.dead || console.warn(e)); }); },
+  run(xs) { if (!this.pool) throw new Error('취소'); return this.pool.use(w => AI.ask(w, { xs })); },
+  make() { return AI.make(`if(!self.P){const id='onnx-community/wespeaker-voxceleb-resnet34-LM';self.P=await T.AutoProcessor.from_pretrained(id);M=await T.AutoModel.from_pretrained(id,{device:'wasm',dtype:'fp32',progress_callback:progress})}const o=[];for(const x of m.xs){const r=await M(await self.P(x)),q=r.logits||r.embeddings||r.last_hidden_state||Object.values(r)[0];o.push(Float32Array.from(q.data))}postMessage({o})`); },
 };
 function quietOf(a, min = 18) { const r = a.rms, o = []; if (r) for (let i = 0, g = 0; i <= r.length; i++) if (i < r.length && r[i] < a.thr) g++; else { if (g >= min) o.push([(i - g) / PK, i / PK]); g = 0; } return o; }
 async function scanVoices(a) {
   if (!a.hasA || !a.rms) throw new Error('영상에 소리가 없습니다. "찾을 장면"을 "얼굴이 나올 때 모두"로 바꿔 주세요.');
   const Q = quietOf(a, 22), U = []; let p = 0; for (const q of [...Q, [a.dur, a.dur]]) { if (q[0] - p > .25) U.push({ s: p, e: q[0], w: [] }); p = q[1]; }
   const W = [], hop = a.dur > 3600 ? 1.6 : a.dur > 1500 ? 1.2 : .8, len = 1.6; for (const u of U) { const d = u.e - u.s; if (d <= len) W.push({ u, t: (u.s + u.e) / 2, a: u.s, d }); else { const n = Math.max(1, Math.ceil((d - len) / hop)); for (let i = 0; i <= n; i++) { const s = u.s + (d - len) * i / n; W.push({ u, t: s + len / 2, a: s, d: len }); } } }
-  const t0 = performance.now(); for (let i = 0; i < W.length; i += 12) {
-    jobCheck(); const b = W.slice(i, i + 12), xs = []; for (const w of b) { const n = Math.round(Math.max(.5, w.d) * SR / 3) * 3, m = await readAt(a, w.a, n, false); xs.push(STT.down(m.L, m.R)); } const { o } = await VOICE.run(xs, d => d.prog < 1 && dlProg(d)); o.forEach((v, j) => { b[j].e = unit(v); b[j].u.w.push(b[j]); });
-    const el = (performance.now() - t0) / 1000, eta = el / (i + 12) * (W.length - i); jobSay(`목소리를 구분하는 중 ${fmt(b[0].a, 0)} / ${fmt(a.dur, 0)}${el > 4 && eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, i / W.length);
-  }
+  await VOICE.start(d => d.prog < 1 && dlProg(d)); const t0 = performance.now(), B = []; let nw = 0; for (let i = 0; i < W.length; i += 12) B.push(W.slice(i, i + 12));
+  await eachOf(B, VOICE.n + 1, async b => {
+    jobCheck(); const xs = []; for (const w of b) { const n = Math.round(Math.max(.5, w.d) * SR / 3) * 3, m = await readAt(a, w.a, n, false); xs.push(STT.down(m.L, m.R)); } const { o } = await VOICE.run(xs); o.forEach((v, j) => { b[j].e = unit(v); }); nw += b.length;
+    const el = (performance.now() - t0) / 1000, eta = el / nw * (W.length - nw); jobSay(`목소리를 구분하는 중 ${fmt(b[0].a, 0)} / ${fmt(a.dur, 0)}${el > 4 && eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, nw / W.length);
+  }); for (const w of W) w.u.w.push(w);
   // 긴 말부터 묶어 짧은 말의 흔들림을 줄인다
   const C = []; for (const u of [...U].filter(u => u.w.length).sort((x, y) => (y.e - y.s) - (x.e - x.s))) for (const w of u.w) { let b = null, v = .42; for (const c of C) { const q = dot(c.u, w.e); if (q > v) { v = q; b = c; } } if (!b) { if (w.d < 1 && C.length) { continue; } C.push(b = { sum: new Float32Array(w.e.length), n: 0 }); } for (let j = 0; j < w.e.length; j++) b.sum[j] += w.e[j]; b.u = unit(b.sum); b.n++; }
   for (let go = true; go;) { go = false; let bx, by, bv = .5; for (let x = 0; x < C.length; x++) for (let y = x + 1; y < C.length; y++) { const v = dot(C[x].u, C[y].u); if (v > bv) { bv = v; bx = x; by = y; } } if (by) { const p = C[bx], q = C[by]; p.sum = p.sum.map((v, j) => v + q.sum[j]); p.u = unit(p.sum); p.n += q.n; C.splice(by, 1); go = true; } }
@@ -1251,8 +1289,14 @@ const nameAll = () => { const main = subject(CLP.list?.flatMap(g => g.words || [
 function rank(reset = true) { const a = A.get(CLP.a), L = CLP.list; if (!L || !a) return; for (const g of L) if (g.words) rate(g, a); nameAll(); if (L.some(g => g.words)) L.sort((x, y) => (y.score ?? -9) - (x.score ?? -9)); if (reset) L.forEach((g, i) => g.on = i < CLP.top); }
 async function transcribe(a) {
   const L = CLP.list, sec = L.reduce((q, g) => q + g.d, 0), model = hasGPU || sec < 150 ? SO.model : 'base', key = a.id + model; if (CLP.wkey !== key) { CLP.words = []; CLP.wkey = key; } CLP.wmodel = model;
-  let dev = hasGPU ? 'webgpu' : 'wasm', done = 0; const t0 = performance.now(), go = async () => { await STT.load(model, dev, dlProg); for (const g of L) { if (g.words) continue; const ws = []; for (const r of g.r.map((r, i) => [i ? r[0] : Math.min(r[0], g.lo ?? r[0]), i < g.r.length - 1 ? r[1] : Math.max(r[1], g.hi ?? r[1])])) for (const [s, e] of STT.chunks([r], t => a.rms[t * PK | 0] || 0)) { jobCheck(); const el = (performance.now() - t0) / 1000, eta = done ? el / done * (sec - done) : 0; jobSay(`말을 받아 적는 중 ${fmt(done, 0)} / ${fmt(sec, 0)}${eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, done / sec);
-    let c = CLP.words.find(w => Math.abs(w.s - s) < .01 && Math.abs(w.e - e) < .01); if (!c) { const m = await readAt(a, s, Math.round((e - s) * SR / 3) * 3, false), au = STT.down(m.L, m.R), q = await STT.ask({ id: 1, audio: au, lang: SO.lang }, null, [au.buffer]); let pr = '', rep = 0; c = { s, e, w: [] }; for (const x of q.chunks || []) { const t = x.text.trim(), b = s + (x.timestamp[0] ?? 0); rep = t === pr ? rep + 1 : 0; pr = t; if (rep < 3 && b < e) c.w.push({ text: x.text, s: b, e: Math.max(b + .05, Math.min(e, s + (x.timestamp[1] ?? (x.timestamp[0] ?? 0) + .4))) }); } CLP.words.push(c); } ws.push(...c.w); done += e - s; } for (const w of ws) for (const [p, q] of DICT) w.text = w.text.split(p).join(q); g.words = ws; } };
+  let dev = hasGPU ? 'webgpu' : 'wasm', done = 0, t0 = 0;
+  const near2 = (s, e) => CLP.words.find(w => Math.abs(w.s - s) < .01 && Math.abs(w.e - e) < .01), plan = L.filter(g => !g.words).map(g => ({ g, c: g.r.map((r, i) => [i ? r[0] : Math.min(r[0], g.lo ?? r[0]), i < g.r.length - 1 ? r[1] : Math.max(r[1], g.hi ?? r[1])]).flatMap(r => STT.chunks([r], t => a.rms[t * PK | 0] || 0)) }));
+  const show = () => { const el = (performance.now() - t0) / 1000, eta = done ? el / done * (sec - done) : 0; jobSay(`말을 받아 적는 중 ${fmt(Math.min(done, sec), 0)} / ${fmt(sec, 0)}${eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, Math.min(1, done / sec)); };
+  const fin = () => { for (const { g, c } of plan) if (!g.words && c.every(([s, e]) => near2(s, e))) { const ws = c.flatMap(([s, e]) => near2(s, e).w); for (const w of ws) for (const [p, q] of DICT) w.text = w.text.split(p).join(q); g.words = ws; } };
+  const go = async () => {
+    const todo = []; for (const { c } of plan) for (const [s, e] of c) if (!near2(s, e) && !todo.some(t => t.s === s && t.e === e)) todo.push({ s, e, d: e - s, audio: async () => { if (!CLP.words.length) show(); const m = await readAt(a, s, Math.round((e - s) * SR / 3) * 3, false); return STT.down(m.L, m.R); }, got: q => { let pr = '', rep = 0; const c = { s, e, w: [] }; for (const x of q.chunks || []) { const t = x.text.trim(), b = s + (x.timestamp[0] ?? 0); rep = t === pr ? rep + 1 : 0; pr = t; if (rep < 3 && b < e) c.w.push({ text: x.text, s: b, e: Math.max(b + .05, Math.min(e, s + (x.timestamp[1] ?? (x.timestamp[0] ?? 0) + .4))) }); } CLP.words.push(c); done += e - s; fin(); show(); } });
+    done = 0; for (const { c } of plan) for (const [s, e] of c) if (near2(s, e)) done += e - s; if (todo.length) { t0 = performance.now(); const m = await STT.run(todo, { model, device: dev, onProg: d => { t0 = performance.now(); dlProg(d); }, check: jobCheck }); if (m !== model) { CLP.wmodel = m; CLP.wkey = a.id + m; } } fin();
+  };
   try { await go(); } catch (e) { if (job.cancel || dev === 'wasm') throw e; console.warn(e); dev = 'wasm'; hasGPU = false; STT.stop(); await go(); }
 }
 
@@ -1294,7 +1338,7 @@ async function findParts(a) {
   await FACE.start(); const S = CLP.scan.scan.map(x => ({ s: x.s, m: meIn(x.f) })), I = []; for (let i = 0; i < S.length; i++) if (S[i].m) { const l = I.at(-1); if (l && l.j === i - 1) l.j = i; else I.push({ i, j: i }); }
   if (!I.length) throw new Error('고른 사람이 나온 부분을 찾지 못했습니다.'); const both = CLP.mode === 'both'; if (both) { if (!CLP.voice) { await scanVoices(a); guessVoice(); } if (!CLP.vme.size) guessVoice(); if (!CLP.vme.size) throw new Error('내 목소리를 가려내지 못했습니다. 아래에서 내 목소리를 골라 주세요.'); }
   const edge = async (no, yes) => { for (let k = 0; k < 5 && Math.abs(yes - no) > .08; k++) { const m = (no + yes) / 2; (await lookAt(a, m)) ? yes = m : no = m; } return yes; }; let R = [], n = 0;
-  for (const q of I) { jobCheck(); jobSay('나온 부분의 처음과 끝을 맞추는 중', n++ / I.length); R.push([q.i ? await edge(S[q.i - 1].s, S[q.i].s) : 0, q.j < S.length - 1 ? await edge(S[q.j + 1].s, S[q.j].s) : a.dur]); }
+  await eachOf(I, FACE.n + 1, async (q, i) => { jobCheck(); R[i] = await Promise.all([q.i ? edge(S[q.i - 1].s, S[q.i].s) : 0, q.j < S.length - 1 ? edge(S[q.j + 1].s, S[q.j].s) : a.dur]); jobSay('나온 부분의 처음과 끝을 맞추는 중', ++n / I.length); });
   const quiet = quietOf(a), near = (t, lo, hi, end) => { let b = null, v = 9; for (const q of quiet) { const x = end ? Math.min(q[0] + .15, q[1]) : Math.max(q[1] - .12, q[0]); if (x >= t + lo && x <= t + hi && Math.abs(x - t) < v) { v = Math.abs(x - t); b = x; } } return b ?? t; }; let M = [], other = []; const shown = joinR(R, .3);
   // 네 번째까지의 값: 시작, 끝, 문장을 마저 담기 위해 앞뒤로 더 가도 되는 한계
   if (both) {
@@ -1321,8 +1365,8 @@ function saveFace() { try { const c = [...CLP.me].map(i => CLP.people[i]).sort((
 
 /* 3. 화면이 바뀌는 곳마다 얼굴이 가운데 오도록 세로로 자른다 */
 async function framed(a, r) {
-  const W = P.w, H = P.h, k = Math.max(W / a.w, H / a.h), S = [{ s: r[0] + .04 }, ...CLP.S.filter(x => x.s > r[0] + .3 && x.s < r[1] - .3), { s: r[1] - .06 }]; for (const q of S) if (!('m' in q)) q.m = await lookAt(a, q.s);
-  const far = (p, q) => !p !== !q || (p && (Math.abs(p.x - q.x) > .07 || Math.abs(Math.log(p.w / q.w)) > .4)), cut = []; for (let i = 1; i < S.length; i++) { if (!far(S[i - 1].m, S[i].m)) continue; let lo = S[i - 1], hi = S[i]; while (hi.s - lo.s > .05) { const s = (lo.s + hi.s) / 2, m = await lookAt(a, s); if (far(lo.m, m)) hi = { s, m }; else lo = { s, m }; } if (far(lo.m, hi.m)) cut.push(hi.s); }
+  const W = P.w, H = P.h, k = Math.max(W / a.w, H / a.h), S = [{ s: r[0] + .04 }, ...CLP.S.filter(x => x.s > r[0] + .3 && x.s < r[1] - .3), { s: r[1] - .06 }]; await eachOf(S.filter(q => !('m' in q)), 3, async q => { q.m = await lookAt(a, q.s); });
+  const far = (p, q) => !p !== !q || (p && (Math.abs(p.x - q.x) > .07 || Math.abs(Math.log(p.w / q.w)) > .4)), cut = []; await eachOf(S.slice(1), FACE.n + 1, async (_, j) => { const i = j + 1; if (!far(S[i - 1].m, S[i].m)) return; let lo = S[i - 1], hi = S[i]; while (hi.s - lo.s > .05) { const s = (lo.s + hi.s) / 2, m = await lookAt(a, s); if (far(lo.m, m)) hi = { s, m }; else lo = { s, m }; } if (far(lo.m, hi.m)) cut.push(hi.s); }); cut.sort((x, y) => x - y);
   const med = (l, z) => { l = l.map(x => x[z]).sort((x, y) => x - y); return l[l.length >> 1]; }, E = [r[0], ...cut, r[1]], o = []; for (let i = 0; i + 1 < E.length; i++) { const l = S.filter(q => q.m && q.s >= E[i] && q.s < E[i + 1]).map(q => q.m); if (!l.length) { const m = await lookAt(a, (E[i] + E[i + 1]) / 2); if (m) l.push(m); } const fx = l.length ? med(l, 'x') : .5, fy = l.length ? med(l, 'y') : .5, z = l.length ? clamp(.24 * W / (med(l, 'w') * a.w * k), 1, 1.5) : 1, sw = a.w * k * z / W, sh = a.h * k * z / H, lx = Math.max(0, (sw - 1) / 2), ly = Math.max(0, (sh - 1) / 2); if (E[i + 1] - E[i] < .12 && o.length) { o.at(-1).out = E[i + 1]; continue; } o.push({ in: E[i], out: E[i + 1], x: clamp((.5 - fx) * sw, -lx, lx), y: clamp(-.1 - (fy - .5) * sh, -ly, ly), scale: +z.toFixed(3) }); }
   return o;
 }
@@ -1334,7 +1378,7 @@ async function hideOthers(a, ranges, kind, say) {
     const shots = []; let pv = null, avg = 3, n = 0, k = 0; const wait = [];
     for await (const f of a.vs.samples(a.off + r[0], a.off + r[1])) {
       if (job.cancel) { f.close(); throw new Error('취소'); } const s = f.timestamp - a.off; f.draw(g, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let q = 0; if (pv) { for (let i = 0; i < d.length; i += 4) q += Math.abs(d[i] - pv[i]) + Math.abs(d[i + 1] - pv[i + 1]) + Math.abs(d[i + 2] - pv[i + 2]); q /= d.length * .75; } const cut = !pv || q > Math.max(9, avg * 4); if (!cut) avg = avg * .95 + q * .05; pv = d;
-      if (cut) { if (shots.length) shots.at(-1).e = s; shots.push({ s: shots.length ? s : r[0], e: r[1], det: [] }); n = k = 0; } if (n++ % 5) { f.close(); continue; } const sh = shots.at(-1), p = FACE.at(f, a, k++ % 3 === 0).then(l => sh.det.push({ s, l })); p.catch(() => { }); wait.push(p); if (wait.length > 2) await wait.shift(); if (k % 6 === 0) say((doneS + s - r[0]) / tot);
+      if (cut) { if (shots.length) shots.at(-1).e = s; shots.push({ s: shots.length ? s : r[0], e: r[1], det: [] }); n = k = 0; } if (n++ % 5) { f.close(); continue; } const sh = shots.at(-1), p = FACE.at(f, a, k++ % 3 === 0).then(l => sh.det.push({ s, l })); p.catch(() => { }); wait.push(p); if (wait.length > FACE.n + 1) await wait.shift(); if (k % 6 === 0) say((doneS + s - r[0]) / tot);
     }
     await Promise.all(wait); doneS += r[1] - r[0];
     for (const sh of shots) {
@@ -1914,12 +1958,12 @@ $('#panel').addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' && x.selectionStart === x.value.length && l[k + 1]) { e.preventDefault(); foc(l[k + 1].id, 0); } if (e.key === 'ArrowUp' && !x.selectionStart && l[k - 1]) { e.preventDefault(); foc(l[k - 1].id, l[k - 1].text.length); }
 });
 const SO = { model: 'small', lang: 'korean', len: 0, run: false, msg: '', p: 0 };
-let hasGPU = null; STT.gpu().then(v => { hasGPU = v; if (v) SO.model = 'turbo'; sttUI(); });
+let hasGPU = null; STT.gpu().then(v => { hasGPU = v; if (v) SO.model = recall('stt', 'turbo'); sttUI(); });
 function sttUI() {
   const e = $('#sttbox'); if (!e) return;
   if (SO.run) { e.innerHTML = `<h2>자동 자막 만드는 중</h2><progress max="1" value="${SO.p}"></progress><p class="hint" aria-live="polite">${esc(SO.msg)}</p><button id="sttx">그만두기</button>`; $('#sttx').onclick = () => { SO.stop = true; STT.stop(); }; return; }
   e.innerHTML = `<button class="big" id="sttgo">자동 자막 만들기</button><details><summary>정확도·언어·한 줄 길이</summary><div class="grid2"><label>정확도<select id="sttm">${Object.entries(STT.MODELS).map(([k, m]) => `<option value="${k}" ${k === SO.model ? 'selected' : ''} ${m.gpu && !hasGPU ? 'disabled' : ''}>${m.name} (${m.size})</option>`).join('')}</select></label><label>말하는 언어<select id="sttl">${[['korean', '한국어'], ['english', '영어'], ['japanese', '일본어'], ['chinese', '중국어']].map(([k, n]) => `<option value="${k}" ${k === SO.lang ? 'selected' : ''}>${n}</option>`).join('')}</select></label><label>한 줄 길이<select id="sttn">${[[0, '화면 비율에 맞춤'], [10, '짧게 (10자)'], [16, '보통 (16자)'], [26, '길게 (26자)']].map(([k, n]) => `<option value="${k}" ${k === SO.len ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div></details><p class="hint">처음 한 번만 인식 모델을 내려받습니다. 소리는 이 PC 안에서만 분석하고 밖으로 보내지 않습니다.</p>`;
-  $('#sttm').onchange = x => SO.model = x.target.value; $('#sttl').onchange = x => SO.lang = x.target.value; $('#sttn').onchange = x => SO.len = +x.target.value; $('#sttgo').onclick = autoCap;
+  $('#sttm').onchange = x => { SO.model = x.target.value; SO.pick = true; keep('stt', SO.model); }; $('#sttl').onchange = x => SO.lang = x.target.value; $('#sttn').onchange = x => SO.len = +x.target.value; $('#sttgo').onclick = autoCap;
 }
 /* 마지막 자막이 영상보다 길면 끝에 검은 화면이 남는다 */
 const fitCaps = g => { const m = P.main.length ? mainEnd(P) : 1e9; for (const c of g) if (c.s < m - .1) c.e = Math.min(c.e, m); return g; };
@@ -1934,7 +1978,8 @@ async function autoCap(onSay) {
   try {
     let dev = hasGPU ? 'webgpu' : 'wasm'; const prog = d => say(`인식 모델 내려받는 중 ${Math.round(d.mb * d.prog)} / ${Math.round(d.mb)}MB (처음 한 번만)`, d.prog);
     const level = t => { const m = lay.find(x => t >= x.t && t < x.e), a = m && A.get(m.c.a); return a?.rms?.[((m.c.in + (t - m.t) * m.c.speed) * PK) | 0] || 0; };
-    const parts = STT.chunks(talk, level), run = async () => { await STT.load(SO.model, dev, prog); for (let i = 0; i < parts.length; i++) { if (SO.stop) throw new Error('취소'); const t0 = performance.now(); say(`받아 적는 중 ${i + 1} / ${parts.length}${run.eta ? `, 약 ${Math.ceil(run.eta * (parts.length - i) / 60)}분 남음` : ''}`, i / parts.length); const [a, b] = parts[i], n = (b - a) * SR | 0, m = await mix(src, Math.round(a * SR), n, new Map(), { voiceOnly: true }), au = STT.down(m.L, m.R), r = await STT.ask({ id: i, audio: au, lang: SO.lang }, null, [au.buffer]); let pr = '', rep = 0; for (const c of r.chunks || []) { const s = a + (c.timestamp[0] ?? 0), e = Math.min(b, a + (c.timestamp[1] ?? c.timestamp[0] + .4)), x = c.text.trim(); rep = x === pr ? rep + 1 : 0; pr = x; if (rep < 3 && s < b) words.push({ text: c.text, s, e: Math.max(e, s + .05) }); } run.eta = (performance.now() - t0) / 1000; } };
+    const parts = STT.chunks(talk, level), run = async () => { let k = 0, t0 = 0; const show = () => { const eta = k ? (performance.now() - t0) / 1000 / k * (parts.length - k) : 0; say(`받아 적는 중 ${k} / ${parts.length}${eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, k / parts.length); }; t0 = performance.now();
+      await STT.run(parts.map(([a, b]) => ({ d: b - a, audio: async () => { if (!k) show(); const n = (b - a) * SR | 0, m = await mix(src, Math.round(a * SR), n, new Map(), { voiceOnly: true }); return STT.down(m.L, m.R); }, got: r => { let pr = '', rep = 0; for (const c of r.chunks || []) { const s = a + (c.timestamp[0] ?? 0), e = Math.min(b, a + (c.timestamp[1] ?? c.timestamp[0] + .4)), x = c.text.trim(); rep = x === pr ? rep + 1 : 0; pr = x; if (rep < 3 && s < b) words.push({ text: c.text, s, e: Math.max(e, s + .05) }); } k++; show(); } })), { model: SO.model, device: dev, onProg: d => { t0 = performance.now(); prog(d); }, check: () => { if (SO.stop) throw new Error('취소'); } }); words.sort((x, y) => x.s - y.s); };
     try { await run(); } catch (e) { if (SO.stop || dev === 'wasm') throw e; console.warn('GPU 인식 실패, CPU로 다시 시도', e); dev = 'wasm'; hasGPU = false; if (SO.model === 'turbo') SO.model = 'small'; STT.stop(); words.length = 0; say('그래픽카드로 실행하지 못해 일반 방식으로 다시 시작합니다.', 0); await run(); }
     if (JSON.stringify([P.main, P.items.filter(i => i.role === 'voice' && !i.hold)]) !== frozen) throw new Error('자막을 만드는 동안 영상이 편집되어 시간이 맞지 않습니다. 다시 눌러 주세요.');
     const g = fitCaps(STT.group(words, len)); for (const c of g) for (const [a, b] of DICT) c.text = c.text.split(a).join(b); if (!g.length) throw new Error('알아들은 말이 없습니다.');

@@ -4,6 +4,8 @@ const AI = {
   lib: () => 'data:text/javascript;charset=utf-8,' + encodeURIComponent(JSON.parse(document.getElementById('tf-lib').textContent)),
   make(body) { return new Worker(URL.createObjectURL(new Blob([`let M;const progress=(()=>{const files={};return p=>{if(p.status==='progress'&&p.total){files[p.file]=[p.loaded,p.total];let a=0,b=0;for(const f in files){a+=files[f][0];b+=files[f][1]}postMessage({prog:a/b,mb:b/1e6})}}})();
 onmessage=async e=>{try{if(!self.T){self.T=await import(${JSON.stringify(AI.lib())});T.env.allowLocalModels=false;T.env.useWasmCache=false;T.env.remoteHost='${AI.host}'}const m=e.data;${body}}catch(x){postMessage({err:String(x&&x.message||x)})}}`], { type: 'text/javascript' }))); },
+  /* 첫 일꾼이 받은 모델이 보관함에 들어갈 때까지 기다린다. 나머지 일꾼이 같은 것을 또 내려받지 않게 한다. */
+  async kept(id, n) { try { const c = await caches.open('transformers-cache'); for (let i = 0; i < 40; i++) { if ((await c.keys()).filter(r => r.url.includes(id) && r.url.endsWith('.onnx')).length >= n) return; await sleep(250); } } catch { } },
   ask(w, msg, onProg, tr) { return new Promise((res, rej) => { w.rej = rej; w.onerror = e => rej(new Error(e.message || 'AI를 시작하지 못했습니다.')); w.onmessage = ({ data: d }) => d.prog !== undefined ? onProg?.(d) : d.err ? rej(new Error(d.err)) : res(d); w.postMessage(msg, tr || []); }); },
 };
 const TTS = {

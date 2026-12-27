@@ -1,14 +1,14 @@
 /* 쇼츠 따기: 긴 영상에서 고른 사람이 나온 부분만 찾아 세로 쇼츠로 만든다. 얼굴 정보는 이 PC 밖으로 나가지 않는다. */
 const FACE = {
-  ORT: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/', w: null, n: 0, wait: new Map(),
+  ORT: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/', pool: null, ready: null, n: clamp(CORES - 1, 1, MEM < 8 ? 3 : 6),
   start(onProg) {
-    if (this.w) return this.ready;
+    if (this.ready) return this.ready;
     const code = `let ort,D,S,c640,c112;const HOST=${JSON.stringify(AI.host)};
 const TP=[[38.2946,51.6963],[73.5318,51.5014],[56.0252,71.7366],[41.5493,92.3655],[70.7299,92.2041]];
 async function grab(u,base,tot){let c=null;try{c=await caches.open('hanseo-face')}catch{}let r=c&&await c.match(u);if(r)return r.arrayBuffer();r=await fetch(u);if(!r.ok)throw new Error('fetch '+r.status);const rd=r.body.getReader(),ch=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;ch.push(value);n+=value.length;postMessage({prog:Math.min(1,(base+n)/tot),mb:tot/1e6})}const b=new Blob(ch);try{await c?.put(u,new Response(b))}catch{}return b.arrayBuffer()}
-async function load(){ort=await import('${this.ORT}ort.wasm.min.mjs');ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths='${this.ORT}';ort.env.logLevel='error';const o={executionProviders:['wasm'],logSeverityLevel:3},T=38.93e6;
- D=await ort.InferenceSession.create(await grab(HOST+'opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx',0,T),o);S=await ort.InferenceSession.create(await grab(HOST+'opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx',232589,T),o);
- c640=new OffscreenCanvas(640,640).getContext('2d',{willReadFrequently:true});c112=new OffscreenCanvas(112,112).getContext('2d',{willReadFrequently:true})}
+async function load(bin){ort=await import('${this.ORT}ort.wasm.min.mjs');ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths='${this.ORT}';ort.env.logLevel='error';const o={executionProviders:['wasm'],logSeverityLevel:3},T=38.93e6;
+ bin||=[await grab(HOST+'opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx',0,T),await grab(HOST+'opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx',232589,T)];D=await ort.InferenceSession.create(bin[0],o);S=await ort.InferenceSession.create(bin[1],o);
+ c640=new OffscreenCanvas(640,640).getContext('2d',{willReadFrequently:true});c112=new OffscreenCanvas(112,112).getContext('2d',{willReadFrequently:true});return bin}
 function chw(d,n,bgr){const o=new Float32Array(n*3),a=bgr?2:0,b=bgr?0:2;for(let i=0;i<n;i++){o[i]=d[i*4+a];o[n+i]=d[i*4+1];o[2*n+i]=d[i*4+b]}return o}
 async function run(im,emb){const k=640/Math.max(im.width,im.height);c640.fillStyle='#000';c640.fillRect(0,0,640,640);c640.drawImage(im,0,0,im.width*k,im.height*k);const r=await D.run({input:new ort.Tensor('float32',chw(c640.getImageData(0,0,640,640).data,409600,true),[1,3,640,640])}),c=[];
  for(const s of[8,16,32]){const W=640/s,cl=r['cls_'+s].data,ob=r['obj_'+s].data,bb=r['bbox_'+s].data,kp=r['kps_'+s].data;for(let i=0;i<cl.length;i++){const q=Math.sqrt(Math.max(0,Math.min(1,cl[i]))*Math.max(0,Math.min(1,ob[i])));if(q<.7)continue;const X=i%W,Y=i/W|0,w=Math.exp(bb[i*4+2])*s,h=Math.exp(bb[i*4+3])*s,p=[];for(let j=0;j<5;j++)p.push([(kp[i*10+j*2]+X)*s/k,(kp[i*10+j*2+1]+Y)*s/k]);c.push({q,x:((X+bb[i*4])*s-w/2)/k,y:((Y+bb[i*4+1])*s-h/2)/k,w:w/k,h:h/k,p})}}
@@ -17,12 +17,15 @@ async function run(im,emb){const k=640/Math.max(im.width,im.height);c640.fillSty
   if(emb&&a.w>=22){let mx=0,my=0,ux=0,uy=0;for(let j=0;j<5;j++){mx+=a.p[j][0]/5;my+=a.p[j][1]/5;ux+=TP[j][0]/5;uy+=TP[j][1]/5}let A=0,B=0,V=0;for(let j=0;j<5;j++){const x=a.p[j][0]-mx,y=a.p[j][1]-my,u=TP[j][0]-ux,v=TP[j][1]-uy;A+=x*u+y*v;B+=x*v-y*u;V+=x*x+y*y}A/=V;B/=V;c112.setTransform(1,0,0,1,0,0);c112.fillStyle='#000';c112.fillRect(0,0,112,112);c112.imageSmoothingQuality='high';c112.setTransform(A,B,-B,A,ux-A*mx+B*my,uy-B*mx-A*my);c112.drawImage(im,0,0);c112.setTransform(1,0,0,1,0,0);
    const e=(await S.run({data:new ort.Tensor('float32',chw(c112.getImageData(0,0,112,112).data,12544,false),[1,3,112,112])}));const v=Float32Array.from(e[S.outputNames[0]].data);let n=0;for(const x of v)n+=x*x;n=Math.sqrt(n)||1;for(let i=0;i<v.length;i++)v[i]/=n;o.e=v;
    const eye=Math.hypot(a.p[0][0]-a.p[1][0],a.p[0][1]-a.p[1][1])/a.w;o.g=eye*a.q*Math.min(1,a.w/90)}out.push(o)}return out}
-onmessage=async e=>{const m=e.data;try{if(m.load){await load();postMessage({ready:1})}else{const f=await run(m.im,m.emb);m.im.close();postMessage({id:m.id,f})}}catch(x){postMessage({err:String(x&&x.message||x),id:m.id})}}`;
-    const w = this.w = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
-    return this.ready = new Promise((res, rej) => { this.fail = rej; w.onerror = e => { this.stop(); rej(new Error(e.message || '얼굴 찾기를 시작하지 못했습니다.')); }; w.onmessage = ({ data: d }) => { if (d.prog !== undefined) return onProg?.(d); if (d.ready) return res(); if (d.id) { const q = this.wait.get(d.id); this.wait.delete(d.id); d.err ? q?.[1](new Error(d.err)) : q?.[0](d.f); } else if (d.err) { this.stop(); rej(new Error(d.err)); } }; w.postMessage({ load: 1 }); });
+onmessage=async e=>{const m=e.data;try{if(m.load){const bin=await load(m.bin);postMessage(m.bin?{}:{bin})}else{const f=await run(m.im,m.emb);m.im.close();postMessage({f})}}catch(x){postMessage({err:String(x&&x.message||x)})}}`;
+    const P = this.pool = new Pool(), make = () => P.own(new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))));
+    return this.ready = (async () => {
+      try { const w = make(), { bin } = await AI.ask(w, { load: 1 }, onProg); P.put(w); for (let i = 1; i < this.n; i++) { const x = make(); AI.ask(x, { load: 1, bin }).then(() => P.put(x), () => P.dead || P.drop(x)); } }
+      catch (e) { if (this.pool === P) this.stop(); throw e; }
+    })();
   },
-  stop() { this.w?.terminate(); this.w = null; for (const q of this.wait.values()) q[1](new Error('취소')); this.wait.clear(); this.fail?.(new Error('취소')); },
-  async at(f, a, emb = true) { const k = Math.min(1, 1280 / a.w), c = new OffscreenCanvas(a.w * k | 0, a.h * k | 0); f.draw(c.getContext('2d'), 0, 0, c.width, c.height); f.close(); const im = c.transferToImageBitmap(), id = ++this.n; return new Promise((r, j) => { this.wait.set(id, [r, j]); this.w.postMessage({ id, im, emb }, [im]); }); },
+  stop() { this.pool?.stop(); this.pool = this.ready = null; },
+  async at(f, a, emb = true) { const k = Math.min(1, 1280 / a.w), c = new OffscreenCanvas(a.w * k | 0, a.h * k | 0); f.draw(c.getContext('2d'), 0, 0, c.width, c.height); f.close(); const im = c.transferToImageBitmap(); if (!this.pool) throw new Error('취소'); return (await this.pool.use(w => AI.ask(w, { im, emb }, null, [im]))).f; },
 };
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }, unit = v => { const n = Math.sqrt(dot(v, v)) || 1; return v.map(x => x / n); };
 const HIDE = { soft: ['조금 흐리게', 'blur', 12], blur: ['많이 흐리게', 'blur', 6], mosaic: ['모자이크', 'mosaic', 8], none: ['가리지 않기'] };
@@ -39,8 +42,8 @@ const scanFaces = () => withJob('나온 사람 찾기', async () => {
   if (gap <= 2.6 && ks.length) { for (const k of ks) if (!ts.length || k - ts.at(-1) >= step * .8) ts.push(k); } else for (let t = .05; t < a.dur - .05; t += step) ts.push(t);
   const scan = [], t0 = performance.now(), thumbs = []; let busyN = [], i = 0; const C = [];
   const take = (s, f, fr) => { scan.push({ s, f }); for (const x of f) if (x.e) { let b = null, bv = .4; for (const c of C) { const v = dot(c.u, x.e); if (v > bv) { bv = v; b = c; } } if (!b) C.push(b = { sum: new Float32Array(x.e.length), n: 0, best: 0, t: [] }); for (let j = 0; j < x.e.length; j++) b.sum[j] += x.e[j] * x.g; b.u = unit(b.sum); b.n++; b.t.push(s); if (x.g > b.best) { b.best = x.g; b.at = { s, ...x }; } } };
-  for await (const f of a.vs.samplesAtTimestamps(ts.map(t => t + a.off))) { const s = ts[i++]; if (!f) continue; if (job.cancel) { f.close(); break; } const p = FACE.at(f, a).then(r => take(s, r)); p.catch(() => { }); busyN.push(p); if (busyN.length > 2) await busyN.shift(); if (i % 8 === 0) { const el = (performance.now() - t0) / 1000, eta = el / i * (ts.length - i); jobSay(`얼굴 찾는 중 ${fmt(s, 0)} / ${fmt(a.dur, 0)}${el > 4 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, i / ts.length); } }
-  await Promise.all(busyN); jobCheck(); scan.sort((x, y) => x.s - y.s);
+  for await (const f of a.vs.samplesAtTimestamps(ts.map(t => t + a.off))) { const s = ts[i++]; if (!f) continue; if (job.cancel) { f.close(); break; } const p = FACE.at(f, a); p.catch(() => { }); busyN.push([s, p]); if (busyN.length > FACE.n + 1) { const [z, r] = busyN.shift(); take(z, await r); } if (i % 8 === 0) { const el = (performance.now() - t0) / 1000, eta = el / i * (ts.length - i); jobSay(`얼굴 찾는 중 ${fmt(s, 0)} / ${fmt(a.dur, 0)}${el > 4 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, i / ts.length); } }
+  for (const [z, r] of busyN) take(z, await r); jobCheck(); scan.sort((x, y) => x.s - y.s);
   for (let go = true; go;) { go = false; for (let x = 0; x < C.length && !go; x++) for (let y = x + 1; y < C.length; y++) if (dot(C[x].u, C[y].u) > .4) { const p = C[x], q = C[y]; p.sum = p.sum.map((v, j) => v + q.sum[j]); p.u = unit(p.sum); p.n += q.n; p.t.push(...q.t); if (q.best > p.best) { p.best = q.best; p.at = q.at; } C.splice(y, 1); go = true; break; } }
   const people = C.filter(c => c.n >= 2 || C.length < 4).sort((x, y) => y.n - x.n).slice(0, 12); if (!people.length) throw new Error('얼굴을 찾지 못했습니다. 얼굴이 너무 작거나 옆모습뿐일 수 있습니다.');
   jobSay('얼굴 사진을 뽑는 중', 1); for (const c of people) { const f = await a.vs.getSample(c.at.s + a.off), v = mkCanvas(120, 120), z = Math.max(c.at.w * a.w, c.at.h * a.h) * 1.7; const full = mkCanvas(a.w, a.h); f.draw(full.getContext('2d'), 0, 0, a.w, a.h); f.close(); v.getContext('2d').drawImage(full, c.at.x * a.w - z / 2, c.at.y * a.h - z / 2, z, z, 0, 0, 120, 120); c.pic = v.toDataURL('image/jpeg', .8); }
@@ -56,18 +59,22 @@ async function lookAt(a, s) { const f = await a.vs.getSample(clamp(s, 0, a.dur -
 
 /* 목소리 구분: 말소리를 짧게 잘라 같은 목소리끼리 묶고, 내 얼굴이 혼자 나올 때 주로 들리는 목소리를 내 것으로 본다 */
 const VOICE = {
-  w: null, stop() { this.w?.terminate(); this.w?.rej?.(new Error('취소')); this.w = null; },
-  run(xs, onProg) { this.w ||= AI.make(`if(!self.P){const id='onnx-community/wespeaker-voxceleb-resnet34-LM';self.P=await T.AutoProcessor.from_pretrained(id);M=await T.AutoModel.from_pretrained(id,{device:'wasm',dtype:'fp32',progress_callback:progress})}const o=[];for(const x of m.xs){const r=await M(await self.P(x)),q=r.logits||r.embeddings||r.last_hidden_state||Object.values(r)[0];o.push(Float32Array.from(q.data))}postMessage({o})`); return AI.ask(this.w, { xs }, onProg); },
+  pool: null, n: clamp(CORES - 1, 1, MEM < 8 ? 2 : 4), stop() { this.pool?.stop(); this.pool = null; },
+  /* 빈 소리로 모델을 먼저 불러 두고, 첫 일꾼이 준비되면 나머지를 부른다 */
+  async start(onProg) { if (this.pool) return; const P = this.pool = new Pool(), go = async f => { const w = P.own(this.make()); await AI.ask(w, { xs: [] }, f); P.put(w); return w; }; try { await go(onProg); } catch (e) { if (this.pool === P) this.stop(); throw e; } AI.kept('wespeaker', 1).then(() => { for (let i = 1; i < this.n && !P.dead; i++) go().catch(e => P.dead || console.warn(e)); }); },
+  run(xs) { if (!this.pool) throw new Error('취소'); return this.pool.use(w => AI.ask(w, { xs })); },
+  make() { return AI.make(`if(!self.P){const id='onnx-community/wespeaker-voxceleb-resnet34-LM';self.P=await T.AutoProcessor.from_pretrained(id);M=await T.AutoModel.from_pretrained(id,{device:'wasm',dtype:'fp32',progress_callback:progress})}const o=[];for(const x of m.xs){const r=await M(await self.P(x)),q=r.logits||r.embeddings||r.last_hidden_state||Object.values(r)[0];o.push(Float32Array.from(q.data))}postMessage({o})`); },
 };
 function quietOf(a, min = 18) { const r = a.rms, o = []; if (r) for (let i = 0, g = 0; i <= r.length; i++) if (i < r.length && r[i] < a.thr) g++; else { if (g >= min) o.push([(i - g) / PK, i / PK]); g = 0; } return o; }
 async function scanVoices(a) {
   if (!a.hasA || !a.rms) throw new Error('영상에 소리가 없습니다. "찾을 장면"을 "얼굴이 나올 때 모두"로 바꿔 주세요.');
   const Q = quietOf(a, 22), U = []; let p = 0; for (const q of [...Q, [a.dur, a.dur]]) { if (q[0] - p > .25) U.push({ s: p, e: q[0], w: [] }); p = q[1]; }
   const W = [], hop = a.dur > 3600 ? 1.6 : a.dur > 1500 ? 1.2 : .8, len = 1.6; for (const u of U) { const d = u.e - u.s; if (d <= len) W.push({ u, t: (u.s + u.e) / 2, a: u.s, d }); else { const n = Math.max(1, Math.ceil((d - len) / hop)); for (let i = 0; i <= n; i++) { const s = u.s + (d - len) * i / n; W.push({ u, t: s + len / 2, a: s, d: len }); } } }
-  const t0 = performance.now(); for (let i = 0; i < W.length; i += 12) {
-    jobCheck(); const b = W.slice(i, i + 12), xs = []; for (const w of b) { const n = Math.round(Math.max(.5, w.d) * SR / 3) * 3, m = await readAt(a, w.a, n, false); xs.push(STT.down(m.L, m.R)); } const { o } = await VOICE.run(xs, d => d.prog < 1 && dlProg(d)); o.forEach((v, j) => { b[j].e = unit(v); b[j].u.w.push(b[j]); });
-    const el = (performance.now() - t0) / 1000, eta = el / (i + 12) * (W.length - i); jobSay(`목소리를 구분하는 중 ${fmt(b[0].a, 0)} / ${fmt(a.dur, 0)}${el > 4 && eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, i / W.length);
-  }
+  await VOICE.start(d => d.prog < 1 && dlProg(d)); const t0 = performance.now(), B = []; let nw = 0; for (let i = 0; i < W.length; i += 12) B.push(W.slice(i, i + 12));
+  await eachOf(B, VOICE.n + 1, async b => {
+    jobCheck(); const xs = []; for (const w of b) { const n = Math.round(Math.max(.5, w.d) * SR / 3) * 3, m = await readAt(a, w.a, n, false); xs.push(STT.down(m.L, m.R)); } const { o } = await VOICE.run(xs); o.forEach((v, j) => { b[j].e = unit(v); }); nw += b.length;
+    const el = (performance.now() - t0) / 1000, eta = el / nw * (W.length - nw); jobSay(`목소리를 구분하는 중 ${fmt(b[0].a, 0)} / ${fmt(a.dur, 0)}${el > 4 && eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, nw / W.length);
+  }); for (const w of W) w.u.w.push(w);
   // 긴 말부터 묶어 짧은 말의 흔들림을 줄인다
   const C = []; for (const u of [...U].filter(u => u.w.length).sort((x, y) => (y.e - y.s) - (x.e - x.s))) for (const w of u.w) { let b = null, v = .42; for (const c of C) { const q = dot(c.u, w.e); if (q > v) { v = q; b = c; } } if (!b) { if (w.d < 1 && C.length) { continue; } C.push(b = { sum: new Float32Array(w.e.length), n: 0 }); } for (let j = 0; j < w.e.length; j++) b.sum[j] += w.e[j]; b.u = unit(b.sum); b.n++; }
   for (let go = true; go;) { go = false; let bx, by, bv = .5; for (let x = 0; x < C.length; x++) for (let y = x + 1; y < C.length; y++) { const v = dot(C[x].u, C[y].u); if (v > bv) { bv = v; bx = x; by = y; } } if (by) { const p = C[bx], q = C[by]; p.sum = p.sum.map((v, j) => v + q.sum[j]); p.u = unit(p.sum); p.n += q.n; C.splice(by, 1); go = true; } }
@@ -97,8 +104,14 @@ const nameAll = () => { const main = subject(CLP.list?.flatMap(g => g.words || [
 function rank(reset = true) { const a = A.get(CLP.a), L = CLP.list; if (!L || !a) return; for (const g of L) if (g.words) rate(g, a); nameAll(); if (L.some(g => g.words)) L.sort((x, y) => (y.score ?? -9) - (x.score ?? -9)); if (reset) L.forEach((g, i) => g.on = i < CLP.top); }
 async function transcribe(a) {
   const L = CLP.list, sec = L.reduce((q, g) => q + g.d, 0), model = hasGPU || sec < 150 ? SO.model : 'base', key = a.id + model; if (CLP.wkey !== key) { CLP.words = []; CLP.wkey = key; } CLP.wmodel = model;
-  let dev = hasGPU ? 'webgpu' : 'wasm', done = 0; const t0 = performance.now(), go = async () => { await STT.load(model, dev, dlProg); for (const g of L) { if (g.words) continue; const ws = []; for (const r of g.r.map((r, i) => [i ? r[0] : Math.min(r[0], g.lo ?? r[0]), i < g.r.length - 1 ? r[1] : Math.max(r[1], g.hi ?? r[1])])) for (const [s, e] of STT.chunks([r], t => a.rms[t * PK | 0] || 0)) { jobCheck(); const el = (performance.now() - t0) / 1000, eta = done ? el / done * (sec - done) : 0; jobSay(`말을 받아 적는 중 ${fmt(done, 0)} / ${fmt(sec, 0)}${eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, done / sec);
-    let c = CLP.words.find(w => Math.abs(w.s - s) < .01 && Math.abs(w.e - e) < .01); if (!c) { const m = await readAt(a, s, Math.round((e - s) * SR / 3) * 3, false), au = STT.down(m.L, m.R), q = await STT.ask({ id: 1, audio: au, lang: SO.lang }, null, [au.buffer]); let pr = '', rep = 0; c = { s, e, w: [] }; for (const x of q.chunks || []) { const t = x.text.trim(), b = s + (x.timestamp[0] ?? 0); rep = t === pr ? rep + 1 : 0; pr = t; if (rep < 3 && b < e) c.w.push({ text: x.text, s: b, e: Math.max(b + .05, Math.min(e, s + (x.timestamp[1] ?? (x.timestamp[0] ?? 0) + .4))) }); } CLP.words.push(c); } ws.push(...c.w); done += e - s; } for (const w of ws) for (const [p, q] of DICT) w.text = w.text.split(p).join(q); g.words = ws; } };
+  let dev = hasGPU ? 'webgpu' : 'wasm', done = 0, t0 = 0;
+  const near2 = (s, e) => CLP.words.find(w => Math.abs(w.s - s) < .01 && Math.abs(w.e - e) < .01), plan = L.filter(g => !g.words).map(g => ({ g, c: g.r.map((r, i) => [i ? r[0] : Math.min(r[0], g.lo ?? r[0]), i < g.r.length - 1 ? r[1] : Math.max(r[1], g.hi ?? r[1])]).flatMap(r => STT.chunks([r], t => a.rms[t * PK | 0] || 0)) }));
+  const show = () => { const el = (performance.now() - t0) / 1000, eta = done ? el / done * (sec - done) : 0; jobSay(`말을 받아 적는 중 ${fmt(Math.min(done, sec), 0)} / ${fmt(sec, 0)}${eta > 1 ? `, 약 ${eta > 90 ? Math.ceil(eta / 60) + '분' : Math.ceil(eta) + '초'} 남음` : ''}`, Math.min(1, done / sec)); };
+  const fin = () => { for (const { g, c } of plan) if (!g.words && c.every(([s, e]) => near2(s, e))) { const ws = c.flatMap(([s, e]) => near2(s, e).w); for (const w of ws) for (const [p, q] of DICT) w.text = w.text.split(p).join(q); g.words = ws; } };
+  const go = async () => {
+    const todo = []; for (const { c } of plan) for (const [s, e] of c) if (!near2(s, e) && !todo.some(t => t.s === s && t.e === e)) todo.push({ s, e, d: e - s, audio: async () => { if (!CLP.words.length) show(); const m = await readAt(a, s, Math.round((e - s) * SR / 3) * 3, false); return STT.down(m.L, m.R); }, got: q => { let pr = '', rep = 0; const c = { s, e, w: [] }; for (const x of q.chunks || []) { const t = x.text.trim(), b = s + (x.timestamp[0] ?? 0); rep = t === pr ? rep + 1 : 0; pr = t; if (rep < 3 && b < e) c.w.push({ text: x.text, s: b, e: Math.max(b + .05, Math.min(e, s + (x.timestamp[1] ?? (x.timestamp[0] ?? 0) + .4))) }); } CLP.words.push(c); done += e - s; fin(); show(); } });
+    done = 0; for (const { c } of plan) for (const [s, e] of c) if (near2(s, e)) done += e - s; if (todo.length) { t0 = performance.now(); const m = await STT.run(todo, { model, device: dev, onProg: d => { t0 = performance.now(); dlProg(d); }, check: jobCheck }); if (m !== model) { CLP.wmodel = m; CLP.wkey = a.id + m; } } fin();
+  };
   try { await go(); } catch (e) { if (job.cancel || dev === 'wasm') throw e; console.warn(e); dev = 'wasm'; hasGPU = false; STT.stop(); await go(); }
 }
 
@@ -140,7 +153,7 @@ async function findParts(a) {
   await FACE.start(); const S = CLP.scan.scan.map(x => ({ s: x.s, m: meIn(x.f) })), I = []; for (let i = 0; i < S.length; i++) if (S[i].m) { const l = I.at(-1); if (l && l.j === i - 1) l.j = i; else I.push({ i, j: i }); }
   if (!I.length) throw new Error('고른 사람이 나온 부분을 찾지 못했습니다.'); const both = CLP.mode === 'both'; if (both) { if (!CLP.voice) { await scanVoices(a); guessVoice(); } if (!CLP.vme.size) guessVoice(); if (!CLP.vme.size) throw new Error('내 목소리를 가려내지 못했습니다. 아래에서 내 목소리를 골라 주세요.'); }
   const edge = async (no, yes) => { for (let k = 0; k < 5 && Math.abs(yes - no) > .08; k++) { const m = (no + yes) / 2; (await lookAt(a, m)) ? yes = m : no = m; } return yes; }; let R = [], n = 0;
-  for (const q of I) { jobCheck(); jobSay('나온 부분의 처음과 끝을 맞추는 중', n++ / I.length); R.push([q.i ? await edge(S[q.i - 1].s, S[q.i].s) : 0, q.j < S.length - 1 ? await edge(S[q.j + 1].s, S[q.j].s) : a.dur]); }
+  await eachOf(I, FACE.n + 1, async (q, i) => { jobCheck(); R[i] = await Promise.all([q.i ? edge(S[q.i - 1].s, S[q.i].s) : 0, q.j < S.length - 1 ? edge(S[q.j + 1].s, S[q.j].s) : a.dur]); jobSay('나온 부분의 처음과 끝을 맞추는 중', ++n / I.length); });
   const quiet = quietOf(a), near = (t, lo, hi, end) => { let b = null, v = 9; for (const q of quiet) { const x = end ? Math.min(q[0] + .15, q[1]) : Math.max(q[1] - .12, q[0]); if (x >= t + lo && x <= t + hi && Math.abs(x - t) < v) { v = Math.abs(x - t); b = x; } } return b ?? t; }; let M = [], other = []; const shown = joinR(R, .3);
   // 네 번째까지의 값: 시작, 끝, 문장을 마저 담기 위해 앞뒤로 더 가도 되는 한계
   if (both) {
@@ -167,8 +180,8 @@ function saveFace() { try { const c = [...CLP.me].map(i => CLP.people[i]).sort((
 
 /* 3. 화면이 바뀌는 곳마다 얼굴이 가운데 오도록 세로로 자른다 */
 async function framed(a, r) {
-  const W = P.w, H = P.h, k = Math.max(W / a.w, H / a.h), S = [{ s: r[0] + .04 }, ...CLP.S.filter(x => x.s > r[0] + .3 && x.s < r[1] - .3), { s: r[1] - .06 }]; for (const q of S) if (!('m' in q)) q.m = await lookAt(a, q.s);
-  const far = (p, q) => !p !== !q || (p && (Math.abs(p.x - q.x) > .07 || Math.abs(Math.log(p.w / q.w)) > .4)), cut = []; for (let i = 1; i < S.length; i++) { if (!far(S[i - 1].m, S[i].m)) continue; let lo = S[i - 1], hi = S[i]; while (hi.s - lo.s > .05) { const s = (lo.s + hi.s) / 2, m = await lookAt(a, s); if (far(lo.m, m)) hi = { s, m }; else lo = { s, m }; } if (far(lo.m, hi.m)) cut.push(hi.s); }
+  const W = P.w, H = P.h, k = Math.max(W / a.w, H / a.h), S = [{ s: r[0] + .04 }, ...CLP.S.filter(x => x.s > r[0] + .3 && x.s < r[1] - .3), { s: r[1] - .06 }]; await eachOf(S.filter(q => !('m' in q)), 3, async q => { q.m = await lookAt(a, q.s); });
+  const far = (p, q) => !p !== !q || (p && (Math.abs(p.x - q.x) > .07 || Math.abs(Math.log(p.w / q.w)) > .4)), cut = []; await eachOf(S.slice(1), FACE.n + 1, async (_, j) => { const i = j + 1; if (!far(S[i - 1].m, S[i].m)) return; let lo = S[i - 1], hi = S[i]; while (hi.s - lo.s > .05) { const s = (lo.s + hi.s) / 2, m = await lookAt(a, s); if (far(lo.m, m)) hi = { s, m }; else lo = { s, m }; } if (far(lo.m, hi.m)) cut.push(hi.s); }); cut.sort((x, y) => x - y);
   const med = (l, z) => { l = l.map(x => x[z]).sort((x, y) => x - y); return l[l.length >> 1]; }, E = [r[0], ...cut, r[1]], o = []; for (let i = 0; i + 1 < E.length; i++) { const l = S.filter(q => q.m && q.s >= E[i] && q.s < E[i + 1]).map(q => q.m); if (!l.length) { const m = await lookAt(a, (E[i] + E[i + 1]) / 2); if (m) l.push(m); } const fx = l.length ? med(l, 'x') : .5, fy = l.length ? med(l, 'y') : .5, z = l.length ? clamp(.24 * W / (med(l, 'w') * a.w * k), 1, 1.5) : 1, sw = a.w * k * z / W, sh = a.h * k * z / H, lx = Math.max(0, (sw - 1) / 2), ly = Math.max(0, (sh - 1) / 2); if (E[i + 1] - E[i] < .12 && o.length) { o.at(-1).out = E[i + 1]; continue; } o.push({ in: E[i], out: E[i + 1], x: clamp((.5 - fx) * sw, -lx, lx), y: clamp(-.1 - (fy - .5) * sh, -ly, ly), scale: +z.toFixed(3) }); }
   return o;
 }
@@ -180,7 +193,7 @@ async function hideOthers(a, ranges, kind, say) {
     const shots = []; let pv = null, avg = 3, n = 0, k = 0; const wait = [];
     for await (const f of a.vs.samples(a.off + r[0], a.off + r[1])) {
       if (job.cancel) { f.close(); throw new Error('취소'); } const s = f.timestamp - a.off; f.draw(g, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let q = 0; if (pv) { for (let i = 0; i < d.length; i += 4) q += Math.abs(d[i] - pv[i]) + Math.abs(d[i + 1] - pv[i + 1]) + Math.abs(d[i + 2] - pv[i + 2]); q /= d.length * .75; } const cut = !pv || q > Math.max(9, avg * 4); if (!cut) avg = avg * .95 + q * .05; pv = d;
-      if (cut) { if (shots.length) shots.at(-1).e = s; shots.push({ s: shots.length ? s : r[0], e: r[1], det: [] }); n = k = 0; } if (n++ % 5) { f.close(); continue; } const sh = shots.at(-1), p = FACE.at(f, a, k++ % 3 === 0).then(l => sh.det.push({ s, l })); p.catch(() => { }); wait.push(p); if (wait.length > 2) await wait.shift(); if (k % 6 === 0) say((doneS + s - r[0]) / tot);
+      if (cut) { if (shots.length) shots.at(-1).e = s; shots.push({ s: shots.length ? s : r[0], e: r[1], det: [] }); n = k = 0; } if (n++ % 5) { f.close(); continue; } const sh = shots.at(-1), p = FACE.at(f, a, k++ % 3 === 0).then(l => sh.det.push({ s, l })); p.catch(() => { }); wait.push(p); if (wait.length > FACE.n + 1) await wait.shift(); if (k % 6 === 0) say((doneS + s - r[0]) / tot);
     }
     await Promise.all(wait); doneS += r[1] - r[0];
     for (const sh of shots) {
