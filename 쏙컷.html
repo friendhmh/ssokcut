@@ -74,6 +74,7 @@ body{gap:4px;padding:0 4px 4px}header{margin:0 -4px}main{gap:4px}main>section,#t
 #tlh button{position:absolute;left:3px;right:3px;padding:0;min-height:0;display:flex;align-items:center;justify-content:center;gap:3px;font-size:13px}#tlh svg{width:8px;height:13px;fill:currentColor}
 header input{width:240px;text-align:center}
 #capys{margin-top:4px}@media(max-width:1300px){#tools kbd,#zr{display:none}#tools{gap:2px}#tools button{padding:6px 8px}}
+#inbox{margin-top:14px}.ibh{display:flex;justify-content:space-between;align-items:center}.ibh h2{margin:0}.ibh button{min-height:32px;padding:4px 10px;font-size:13px}.ibl{display:grid;gap:4px;margin:8px 0}.ibl button{display:grid;gap:2px;text-align:left;padding:8px 10px;min-width:0}.ibl b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ibl small{color:var(--dim)}.ibl em{font-style:normal;color:var(--hot);font-weight:700}
 </style></head><body>
 <header><strong>쏙컷</strong><button id="new">새로 만들기</button><button id="mine">내 작업</button><button id="mysets">내 설정</button><span id="saved"></span><span class="gap"></span><input id="name" aria-label="영상 이름"><span class="gap"></span><button id="help">도움말</button><button id="export" class="go">내보내기</button></header>
 <main><section id="left"><div id="tabs" role="tablist"></div><div id="subs" hidden></div><div id="panel"></div></section>
@@ -1878,6 +1879,49 @@ cm.oncontextmenu = e => e.preventDefault();
 const joinHere = () => { const k = nearSeam(); k === null ? toast('붙일 컷이 없습니다. 컷한 자리 가까이에 재생 막대를 놓아 주세요.') : join(k); };
 $('#joinb').onclick = joinHere; $('#joinb').onpointerenter = () => { seamOn = nearSeam(); redraw(); }; $('#joinb').onpointerleave = () => { seamOn = null; redraw(); }; $('#rowsb').onclick = () => { allRows = !allRows; barKey = ''; const h = allRows ? layoutRows() + 16 : 0; document.body.style.setProperty('--tl', allRows ? `min(44vh,${Math.max(224, h)}px)` : ''); redraw(); };
 
+/* 받은 영상 폴더: 고른 폴더에 들어온 영상을 최신순으로 보여 주고, 누르면 바로 넣는다. 읽기만 하고 파일을 고치지 않는다. */
+const INB = { dir: null, ok: false, bad: '', list: [], known: new Map(), seen: null, all: false, busy: false, sig: '' };
+const INVID = /\.(mp4|mov|m4v|webm|mkv)$/i, OURS = /(_쇼츠\d+| 쇼츠 \d+)( \(\d+\))?\.mp4$/;
+const inReady = DB.get('indir').then(async h => { INB.dir = h || null; INB.ok = !!h && await h.queryPermission({ mode: 'read' }) === 'granted'; }).catch(() => { });
+const ago = t => { const m = (Date.now() - t) / 60000, d = new Date(t); return m < 1 ? '방금' : m < 60 ? `${m | 0}분 전` : m < 1440 && d.getDate() === new Date().getDate() ? `${m / 60 | 0}시간 전` : `${d.getMonth() + 1}월 ${d.getDate()}일`; };
+const mega = n => n >= 1e9 ? (n / 1e9).toFixed(1) + 'GB' : Math.max(1, Math.round(n / 1e6)) + 'MB';
+async function inPick() {
+  try { const h = await showDirectoryPicker({ id: 'ssokcut-in', mode: 'read', startIn: 'videos' }); Object.assign(INB, { dir: h, ok: true, bad: '', list: [], seen: null, all: false }); INB.known.clear(); DB.set('indir', h).catch(() => { }); await inScan(true); }
+  catch (e) { if (e.name !== 'AbortError') toast('폴더를 열지 못했습니다: ' + e.message, true); }
+}
+async function inOpen() { try { INB.ok = await INB.dir.requestPermission({ mode: 'read' }) === 'granted'; } catch (e) { console.warn(e); } if (INB.ok) await inScan(true); else inboxUI(); }
+/* 이미 살펴본 파일은 다시 열지 않는다. 크기가 아직 변하는 파일은 받는 중으로 본다. */
+async function inScan(full = false) {
+  if (!INB.dir || !INB.ok || INB.busy) return; INB.busy = true; const dir = INB.dir;
+  try {
+    const now = new Map(); for await (const [n, h] of dir.entries()) {
+      if (h.kind !== 'file' || !INVID.test(n) || OURS.test(n) || n.startsWith('.')) continue; const o = INB.known.get(n); if (o?.done && !full) { now.set(n, o); continue; }
+      try { const f = await h.getFile(); const k = o && o.size === f.size ? o.k + 1 : 0; now.set(n, { n, h, size: f.size, t: f.lastModified, k, fresh: o?.fresh, wait: o?.wait, done: f.size > 0 && (o ? k > 0 && o.done || k > 1 : Date.now() - f.lastModified > 10000) }); } catch { }
+    }
+    if (dir !== INB.dir) return; INB.known = now; INB.bad = ''; INB.list = [...now.values()].sort((x, y) => y.t - x.t);
+    const fin = INB.list.filter(x => x.done).map(x => x.n); if (INB.seen) { const add = fin.filter(n => !INB.seen.has(n)); if (add.length) toast(add.length > 1 ? `받은 영상 폴더에 새 영상 ${add.length}개가 들어왔습니다.` : `새 영상이 들어왔습니다: ${add[0]}`); add.forEach(n => { INB.seen.add(n); now.get(n).fresh = true; }); } else INB.seen = new Set(fin);
+  } catch (e) { console.warn(e); if (dir === INB.dir) { if (e.name === 'NotAllowedError') INB.ok = false; else INB.bad = '폴더를 찾을 수 없습니다. 옮겼거나 지웠으면 다시 골라 주세요.'; INB.list = []; } }
+  finally { INB.busy = false; } inboxUI();
+}
+async function inTake(n) {
+  const x = INB.known.get(n); if (!x || x.wait) return; x.wait = true; inboxUI();
+  try { const file = await x.h.getFile(); await importFiles([{ file, handle: x.h }]); x.fresh = false; } catch (e) { toast(e.name === 'NotFoundError' ? '파일이 폴더에 없습니다.' : '영상을 넣지 못했습니다: ' + e.message, true); } x.wait = false; inScan(true);
+}
+function inboxUI() {
+  const e = $('#inbox'); if (!e || !self.showDirectoryPicker) return; let h;
+  if (!INB.dir) h = '<h2>받은 영상 폴더</h2><button class="wide plain" data-ib="pick">폴더 고르기</button><p class="hint">한 번 골라 두면 그 폴더에 받은 영상이 여기에 바로 뜹니다. "다운로드" 폴더 자체는 브라우저가 막으니 그 안에 폴더를 하나 만들어 고르세요.</p>';
+  else if (!INB.ok) h = `<h2>받은 영상 폴더</h2><button class="wide plain" data-ib="open">"${esc(INB.dir.name)}" 폴더 열기</button><p class="hint">브라우저가 물으면 허용해 주세요. "방문할 때마다 허용"이 보이면 그것을 고르면 다음부터 묻지 않습니다.</p>`;
+  else {
+    const used = new Set(bin.map(id => A.get(id)?.name)), L = INB.all ? INB.list : INB.list.slice(0, 5);
+    h = `<div class="ibh"><h2>받은 영상 폴더</h2><button data-ib="pick" title="지금 폴더: ${esc(INB.dir.name)}">바꾸기</button></div>` + (INB.bad ? `<p class="hint">${INB.bad}</p>` : !L.length ? `<p class="hint">"${esc(INB.dir.name)}" 폴더에 영상이 없습니다. 영상이 들어오면 바로 뜹니다.</p>` : `<div class="ibl">${L.map(x => `<button data-in="${esc(x.n)}" title="${esc(x.n)}" ${x.done && !x.wait ? '' : 'disabled'}><b>${esc(x.n)}</b><small>${x.fresh ? '<em>새 영상</em> ' : ''}${x.wait ? '넣는 중' : x.done ? `${ago(x.t)} · ${mega(x.size)}${used.has(x.n) ? ' · 넣음' : ''}` : '받는 중'}</small></button>`).join('')}</div>${INB.list.length > 5 ? `<button class="wide plain" data-ib="all">${INB.all ? '접기' : `${INB.list.length - 5}개 더 보기`}</button>` : ''}`);
+  }
+  if (e.innerHTML && INB.sig === h) return; INB.sig = h; e.innerHTML = h;
+  e.onclick = ev => { const b = ev.target.closest('button'); if (!b) return; if (b.dataset.in !== undefined) inTake(b.dataset.in); else if (b.dataset.ib === 'pick') inPick(); else if (b.dataset.ib === 'open') inOpen(); else { INB.all = !INB.all; inboxUI(); } };
+}
+inReady.then(() => INB.ok ? inScan(true) : inboxUI());
+setInterval(() => { if (!document.hidden && tab === 'media' && !job.on) inScan(); }, 4000);
+addEventListener('focus', () => { if (!job.on) inScan(true); });
+
 /* 화면: 위쪽 메뉴, 속성 패널, 창, 단축키 */
 const TABS = { media: ['미디어', 'M3 5h14v10H3zM8 7.5v5l4-2.5z'], clip: ['쇼츠 따기', 'M6 2h8v16H6zM2 5h2.500v10H2zM15.500 5H18v10h-2.500z'], thumb: ['썸네일', 'M2 4h16v12H2zM4 14h12l-4-5-3 3-2-2zM6 6h2v2H6z'], auto: ['컷·꾸미기', 'M11 2 4 11h5l-1 7 7-9h-5z'], cap: ['자막', 'M2 4h16v12H2zM5 11h6v2H5zM12.500 11H15v2h-2.500z'], ai: ['AI 음성·녹음', 'M8 3h4v8H8zM5 9h1.500v2a3.500 3.500 0 0 0 7 0V9H15v2a5 5 0 0 1-4.200 4.900V18H9.200v-2.100A5 5 0 0 1 5 11z'], text: ['글자', 'M4 3h12v4h-2V5.500h-2.800v9H13V17H7v-2.500h1.800v-9H6V7H4z'], sound: ['효과음·배경음', 'M7 3l9-1.500V13a2.500 2.500 0 1 1-2-2.400V6L9 7v8a2.500 2.500 0 1 1-2-2.400z'], deco: ['얼굴 가리기', 'M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM14 11l1 2 2 1-2 1-1 2-1-2-2-1 2-1z'] };
 /* 위쪽 큰 메뉴 다섯 개. 두 가지가 묶인 메뉴는 그 아래에서 고른다 */
@@ -1886,7 +1930,7 @@ function setTab(t) { tab = t; marks = null; const k = topOf(t), l = TOPS[k][1]; 
 function panels(tag = '') { if (!(tag.startsWith('insp') && $('#insp').contains(document.activeElement))) insp(); if (tab === 'cap') capList(tag); else if (tab === 'media') binUI(); else if (tab === 'thumb') { if (tag !== 'th') thumbPanel(); } else if (tab === 'auto') { cutInfo(); if (tag !== 'head' && $('#hdt')) { const h = headOf(P); $('#hdt').value = h.title; $('#hds').value = h.subj; } } else if (tab === 'deco') decoList(); $('#undo').disabled = !undo.length; $('#redo').disabled = !redo.length; $('#export').disabled = !total(P); $('#empty').hidden = !!total(P); }
 function panel() {
   const p = $('#panel'); p.scrollTop = 0;
-  if (tab === 'media') { p.innerHTML = `<button class="big" id="add">영상·사진·소리 가져오기</button><p class="hint">창 아무 곳에나 파일을 끌어다 놓아도 됩니다. 파일은 이 PC 밖으로 나가지 않습니다.</p><div id="mybox"></div><button id="toclip" class="wide" hidden>내가 나온 부분만 쇼츠로 만들기</button><button id="toauto" class="wide" hidden>한 번에 편집하기</button><div id="bin"></div>`; $('#toauto').onclick = () => setTab('auto'); $('#toclip').onclick = () => setTab('clip'); $('#add').onclick = async () => importFiles(await pick()); binUI(); }
+  if (tab === 'media') { p.innerHTML = `<button class="big" id="add">영상·사진·소리 가져오기</button><p class="hint">창 아무 곳에나 파일을 끌어다 놓아도 됩니다. 파일은 이 PC 밖으로 나가지 않습니다.</p><div id="mybox"></div><button id="toclip" class="wide" hidden>내가 나온 부분만 쇼츠로 만들기</button><button id="toauto" class="wide" hidden>한 번에 편집하기</button><div id="bin"></div><div id="inbox"></div>`; inboxUI(); $('#toauto').onclick = () => setTab('auto'); $('#toclip').onclick = () => setTab('clip'); $('#add').onclick = async () => importFiles(await pick()); binUI(); }
   if (tab === 'auto') {
     p.innerHTML = `<h2>한 번에 편집하기</h2><p class="hint">필요한 것만 켜고 누르면 차례대로 해 줍니다. 되돌리기 한 번으로 모두 취소됩니다.</p>
     ${[['sound', '잡음을 줄이고 말소리 크기 맞추기'], ['cut', '말 없는 구간 컷'], ['cap', '자막 만들기'], ['deco', '제목 넣고 꾸미기'], ['thumb', '썸네일 만들기']].map(([k, n]) => `<label class="chk"><input type="checkbox" id="au-${k}" ${AUTO[k] ? 'checked' : ''}> ${n}</label>`).join('')}${introUI()}<button class="big" id="autogo">한 번에 편집하기</button><button class="wide" id="automine">지금 설정 기억하기</button><h2>영상 꾸미기</h2><p class="hint">자막에서 제목을 뽑고 중요한 말을 색칠합니다. 자막이 없으면 먼저 만듭니다. 모양을 바꿔 다시 눌러도 겹치지 않습니다.</p>${decoUI()}<button class="big" id="dcgo">이 모양으로 꾸미기</button>${headUI()}

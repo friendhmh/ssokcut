@@ -71,3 +71,4 @@ body{gap:4px;padding:0 4px 4px}header{margin:0 -4px}main{gap:4px}main>section,#t
 #tlh button{position:absolute;left:3px;right:3px;padding:0;min-height:0;display:flex;align-items:center;justify-content:center;gap:3px;font-size:13px}#tlh svg{width:8px;height:13px;fill:currentColor}
 header input{width:240px;text-align:center}
 #capys{margin-top:4px}@media(max-width:1300px){#tools kbd,#zr{display:none}#tools{gap:2px}#tools button{padding:6px 8px}}
+#inbox{margin-top:14px}.ibh{display:flex;justify-content:space-between;align-items:center}.ibh h2{margin:0}.ibh button{min-height:32px;padding:4px 10px;font-size:13px}.ibl{display:grid;gap:4px;margin:8px 0}.ibl button{display:grid;gap:2px;text-align:left;padding:8px 10px;min-width:0}.ibl b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ibl small{color:var(--dim)}.ibl em{font-style:normal;color:var(--hot);font-weight:700}
