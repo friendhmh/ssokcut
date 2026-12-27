@@ -10,7 +10,7 @@ function mineNow(name) {
   s.land = P.w > P.h; s.cap = { x: P.cap.x, y: P.cap.y, kara: !!P.cap.kara }; if (diffSt(P.cap, base).length) s.cap.st = { ...pickK(P.cap, STK), key: P.capKey };
   s.bar = P.bar.on && !P.decoBar ? { ...P.bar } : null; if (P.th) s.th = pickK(P.th, ['look', 'size', 'y']); else s.th = old.th;
   const d = P.items.find(i => i.dt); if (d && K) { const Q = structuredClone(P), h = headOf(P); MY.raw = true; try { putHead(Q, K, h.title, h.subj, h.tag); } finally { MY.raw = false; } const q = Q.items.find(i => i.dt)?.st, df = q && diffSt(d.st, q).filter(k => k !== 'size'), k = q ? d.st.size / q.size : 1, dy = q ? d.st.y - q.y : 0; s.head = q && (df.length || Math.abs(k - 1) > .02 || Math.abs(dy) > .004) ? { lk: P.lk, st: pickK(d.st, df), k, dy } : null; } else s.head = old.head;
-  const b = P.items.find(i => i.role === 'bgm' && /^bgm:/.test(i.a)); if (b) { o.on.bgm = true; if (!K || b.a !== 'bgm:' + K.bgm || Math.abs(b.vol - .3) > .01) s.bgm = { k: b.a.slice(4), vol: b.vol }; } else if (done) o.on.bgm = false; if (done && !P.items.some(i => i.deco && i.role === 'sfx')) o.on.sfx = false;
+  const b = P.items.find(i => i.role === 'bgm' && /^bgm:/.test(i.a)); if (b) { o.on.bgm = true; if (!K || b.a !== 'bgm:' + K.bgm || Math.abs(b.vol - .3) > .01) s.bgm = { k: b.a.slice(4), vol: b.vol }; } else if (done) o.on.bgm = false;
   return s;
 }
 function useMine(s, now = true) { Object.assign(CLP, s.clip); Object.assign(CUT, s.cut); Object.assign(AUTO, s.auto); Object.assign(VO, s.vo); Object.assign(INTRO, s.intro); Object.assign(SO, s.so); DO = structuredClone(s.deco); decoSave(); MY.cur = s.name; myKeep(); if (now) { CLP.list?.forEach(g => delete g.intro); if (!P.main.length) dressMine(P); panel(); panels(); redraw(); } }

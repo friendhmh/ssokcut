@@ -216,12 +216,12 @@ const tl = $('#tl'), tc = $('#tlc'), sp = $('#tls'), g = tc.getContext('2d');
 let ghost = null, stopAt = null, seams = [], seamOn = null, lifted = null, rows = [], boxes = [], hover = null, drop = null, snapX = null;
 const COL = { text: ['#55476a', '#efe6fa'], cap: ['#34383e', '#d9dbde'], overlay: ['#33566a', '#dff1fb'], main: ['#4a4f57', '#fff'], mask: ['#4a4d53', '#ffffff'], voice: ['#6b4137', '#ffe7e0'], sfx: ['#4b5a35', '#eef8dc'], bgm: ['#2f5a50', '#dbf5ef'] };
 const NAMES = { text: '글자', cap: '자막', overlay: '겹친 화면', main: '영상', mask: '가리기', voice: '음성', sfx: '효과음', bgm: '배경음' };
-/* 영상과 자막만 늘 보인다. 글자와 소리 줄은 "모두 보기"를 켜거나 그중 하나를 골랐을 때만 나온다 */
+/* 영상, 자막, 효과음은 늘 보인다. 글자와 다른 소리 줄은 "모두 보기"를 켜거나 그중 하나를 골랐을 때만 나온다 */
 let allRows = false; const GROUP = { main: '영상', cap: '자막', text: '글자', overlay: '글자', mask: '글자', voice: '소리', sfx: '소리', bgm: '소리' }, extras = () => P.items.filter(i => i.kind !== 'cap').length + P.masks.length;
 /* 자막 줄은 캡컷처럼 영상 위에 둔다. 왼쪽 "자막"을 누르면 영상 아래로 내려간다 */
 let capTop = (() => { try { return localStorage.getItem('hc-captop') !== 'false'; } catch { return true; } })(), snapOn = true, sbox = null;
 function layoutRows() {
-  rows = []; let y = 30; const lanes = (list, kind, h) => { if (!allRows && kind !== 'cap') list = list.filter(i => sel.has((i.m || i).id)); const L = []; for (const i of [...list].sort((a, b) => a.t - b.t)) { let k = L.findIndex(l => l.end <= i.t + .001); if (k < 0) k = L.push({ end: 0, list: [] }) - 1; L[k].end = i.t + i.d; L[k].list.push(i); } if (kind === 'cap' && !L.length) L.push({ list: [] }); for (const l of L) { rows.push({ kind, y, h, list: l.list }); y += h + 3; } }, of = f => P.items.filter(f);
+  rows = []; let y = 30; const lanes = (list, kind, h) => { if (!allRows && kind !== 'cap' && kind !== 'sfx') list = list.filter(i => sel.has((i.m || i).id)); const L = []; for (const i of [...list].sort((a, b) => a.t - b.t)) { let k = L.findIndex(l => l.end <= i.t + .001); if (k < 0) k = L.push({ end: 0, list: [] }) - 1; L[k].end = i.t + i.d; L[k].list.push(i); } if (kind === 'cap' && !L.length) L.push({ list: [] }); for (const l of L) { rows.push({ kind, y, h, list: l.list }); y += h + 3; } }, of = f => P.items.filter(f);
   const over = () => { lanes(of(i => i.kind === 'text'), 'text', 24); lanes(of(i => i.kind === 'overlay'), 'overlay', 28); lanes(P.masks.flatMap(m => maskSpans(m).map(q => ({ ...q, d: q.e - q.t }))), 'mask', 24); }, main = () => { rows.push({ kind: 'main', y: y + 3, h: 84 }); y += 95; };
   if (capTop) { over(); lanes(caps(), 'cap', 30); main(); } else { main(); lanes(caps(), 'cap', 30); y += 4; over(); } y += 4; for (const r of ['voice', 'sfx', 'bgm']) lanes(of(i => i.role === r), r, 24); return y + 6;
 }
@@ -233,7 +233,7 @@ function drawTL() {
   if (tc.width !== W * d | 0 || tc.height !== H * d | 0) { tc.width = W * d; tc.height = H * d; tc.style.width = W + 'px'; tc.style.height = H + 'px'; }
   g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = '#17181a'; g.fillRect(0, 0, W, H); boxes = []; const X = t => t * pps - sx, font = (s, w = 500) => g.font = `${w} ${s}px Pretendard,"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif`;
   const box = (o, kind, t, e, y, h) => {
-    const x = X(t), w = Math.max(2, (e - t) * pps - (kind === 'main' ? 3 : 2)); boxes.push({ o, kind, x, w, y, h, t, e }); if (x > W || x + w < 0) return null; g.save(); g.beginPath(); g.roundRect(x, y, w, h, 4); g.clip(); g.fillStyle = kind === 'cap' && T >= t && T < e ? '#b7892c' : COL[kind][0]; g.fillRect(x, y, w, h); return { x, w, vx: Math.max(x, 0), ve: Math.min(x + w, W) };
+    const x = X(t), w = Math.max(kind === 'sfx' ? 12 : 2, (e - t) * pps - (kind === 'main' ? 3 : 2)); boxes.push({ o, kind, x, w, y, h, t, e }); if (x > W || x + w < 0) return null; g.save(); g.beginPath(); g.roundRect(x, y, w, h, 4); g.clip(); g.fillStyle = kind === 'cap' && T >= t && T < e ? '#b7892c' : COL[kind][0]; g.fillRect(x, y, w, h); return { x, w, vx: Math.max(x, 0), ve: Math.min(x + w, W) };
   };
   const wave = (a, b, y, h, s0, sp, col, vol = 1) => { if (!a?.pk) return; g.fillStyle = col; const step = 2; for (let x = Math.floor(b.vx / step) * step; x < b.ve; x += step) { if (x < b.x) continue; const s = s0 + (x - b.x) / pps * sp, i0 = s * PK | 0, i1 = Math.max(i0 + 1, (s + step / pps * sp) * PK | 0); let m = 0; for (let i = i0; i < i1 && i < i0 + 40; i++) if (a.pk[i] > m) m = a.pk[i]; const k = Math.max(1, Math.min(1, m * 1.3 * Math.min(1.4, vol)) * h); g.fillRect(x, y + h - k, step - .6, k); } };
   const label = (s, b, y, col, size = 12) => { font(size); g.fillStyle = col; g.textBaseline = 'middle'; g.textAlign = 'left'; g.fillText(s, Math.max(b.x, 0) + 7, y); };
