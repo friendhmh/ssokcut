@@ -75,6 +75,7 @@ body{gap:4px;padding:0 4px 4px}header{margin:0 -4px}main{gap:4px}main>section,#t
 header input{width:240px;text-align:center}
 #capys{margin-top:4px}@media(max-width:1300px){#tools kbd,#zr{display:none}#tools{gap:2px}#tools button{padding:6px 8px}}
 #inbox{margin-top:14px}.ibh{display:flex;justify-content:space-between;align-items:center}.ibh h2{margin:0}.ibh button{min-height:32px;padding:4px 10px;font-size:13px}.ibl{display:grid;gap:4px;margin:8px 0}.ibl button{display:grid;gap:2px;text-align:left;padding:8px 10px;min-width:0}.ibl b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ibl small{color:var(--dim)}.ibl em{font-style:normal;color:var(--hot);font-weight:700}
+#bin .item{flex-wrap:wrap}#bin .item div{min-width:0}#bin .acts{flex-basis:100%;display:flex;gap:6px}#bin .acts button{flex:1;min-height:32px}
 </style></head><body>
 <header><strong>쏙컷</strong><button id="new">새로 만들기</button><button id="mine">내 작업</button><button id="mysets">내 설정</button><span id="saved"></span><span class="gap"></span><input id="name" aria-label="영상 이름"><span class="gap"></span><button id="help">도움말</button><button id="export" class="go">내보내기</button></header>
 <main><section id="left"><div id="tabs" role="tablist"></div><div id="subs" hidden></div><div id="panel"></div></section>
@@ -824,6 +825,13 @@ function del() {
   const ids = new Set(sel); sel.clear();
   edit(P => { P.items = P.items.filter(i => !ids.has(i.id)); P.masks = P.masks.filter(m => !ids.has(m.id)); if (P.main.some(c => ids.has(c.id))) ripple(P, P => P.main = P.main.filter(c => !ids.has(c.id))); });
 }
+/* 미디어 목록에서 빼기: 그 파일로 만든 조각도 함께 뺀다. 원본 파일은 건드리지 않고, P.out에 적어 두므로 되돌리기로 다시 나온다 */
+const inBin = () => P.out?.length ? bin.filter(id => !P.out.includes(id)) : bin;
+function binOut(id) {
+  if (job.on) return toast('지금 하는 작업이 끝난 뒤에 빼 주세요.'); pause(); const n = P.main.filter(c => c.a === id).length + P.items.filter(i => i.a === id).length, nm = A.get(id)?.name || missing.get(id) || '파일';
+  edit(P => { (P.out ||= []).push(id); P.items = P.items.filter(i => i.a !== id); if (P.th?.c?.a === id) delete P.th; if (P.main.some(c => c.a === id)) ripple(P, P => P.main = P.main.filter(c => c.a !== id)); });
+  for (const x of [...sel]) if (!find(x)) sel.delete(x); panels(); inboxUI(); toast(`"${nm.length > 24 ? nm.slice(0, 24) + '…' : nm}" 뺐습니다.${n ? ` 타임라인에 있던 조각 ${n}개도 뺐습니다.` : ''}`, false, true);
+}
 let clip = [];
 /* 영상 조각을 복사할 때는 그 위의 자막도 함께 담는다 */
 function copy() { const lay = layMain(P); clip = [...sel].map(find).filter(x => x && x.kind !== 'mask').map(x => { const o = JSON.parse(JSON.stringify(x)), l = !x.kind && lay.find(q => q.c.id === x.id); if (l) o.with = caps().filter(c => c.t >= l.t - .05 && c.t < l.e - .05).map(c => ({ ...JSON.parse(JSON.stringify(c)), t: Math.max(0, c.t - l.t), d: Math.min(c.d, l.e - c.t) })); return o; }); if (clip.length) toast(`${clip.length}개를 복사했습니다.`); }
@@ -1060,8 +1068,9 @@ async function importFiles(files, dropAt = null) {
   const wasEmpty = !P.main.length && !P.items.length;
   for (const { file, handle } of files) {
     try {
-      busy(`${file.name} 불러오는 중`); const a = await loadAsset(file, { handle }); bin.push(a.id); DB.putFile(a); if (a.warn) toast(a.warn, true); panels();
-      analyse(a, () => { redraw(); if (tab === 'media') binUI(); }).then(() => { redraw(); panels(); }).catch(e => { console.warn(e); toast(`${a.name}: 소리 분석을 마치지 못했습니다.`, true); });
+      const had = inBin().map(id => A.get(id)).find(a => a && !a.made && a.name === file.name && a.file?.size === file.size && a.file.lastModified === file.lastModified); if (had && !wasEmpty && !dropAt) { toast(`이미 넣은 영상입니다: ${file.name}`); continue; }
+      busy(`${file.name} 불러오는 중`); const a = had || await loadAsset(file, { handle }); if (!had) { bin.push(a.id); DB.putFile(a); } if (a.warn) toast(a.warn, true); panels();
+      if (!had) analyse(a, () => { redraw(); if (tab === 'media') binUI(); }).then(() => { redraw(); panels(); }).catch(e => { console.warn(e); toast(`${a.name}: 소리 분석을 마치지 못했습니다.`, true); });
       if (a.kind !== 'audio' && (wasEmpty || dropAt)) { if (dropAt?.over) addOverlay(a, dropAt.t); else addMain(a, dropAt ? insertAt(dropAt.t) : undefined); } else if (dropAt) addAudio(a, a.dur > 20 ? 'bgm' : 'sfx', dropAt.t);
     } catch (e) { toast(`${file.name}: ${e.message}`, true); }
   } busy(); save();
@@ -1097,7 +1106,7 @@ async function dropWork(d) { await DB.run('readwrite', s => s.delete('p:' + d.P.
 function clearWork() { pause(); clearTimeout(sv); for (const id of [...A.keys()]) if (!/^(sfx|bgm):/.test(id)) A.delete(id); bin = []; missing.clear(); blocks.clear(); F.close(); P = newP(); dressMine(P); undo.length = redo.length = 0; sel.clear(); T = 0; range = [null, null]; fitted = false; }
 const missing = new Map();
 async function restore(d) {
-  clearWork(); P = fixP(d.P); bin = d.bin; for (const i of P.items) if (/^(sfx|bgm):/.test(i.a || '')) madeAsset(i.a); busy('이전 작업을 불러오는 중');
+  clearWork(); P = fixP(d.P); bin = d.bin.filter(id => !P.out?.includes(id)); delete P.out; for (const i of P.items) if (/^(sfx|bgm):/.test(i.a || '')) madeAsset(i.a); busy('이전 작업을 불러오는 중');
   for (const id of bin) { try { const f = await DB.get('file:' + id); let file = f?.blob; if (f?.handle) { if (await f.handle.queryPermission() !== 'granted') await f.handle.requestPermission(); file = await f.handle.getFile(); } if (!file) throw 0; const a = await loadAsset(file, { id, handle: f.handle, name: f.name }); analyse(a, redraw).then(() => { redraw(); panels(); }); } catch { missing.set(id, d.names?.[id] || '파일'); } }
   busy(); syncTop(); changed(); fit(); if (missing.size) { setTab('media'); toast(`원본 ${missing.size}개를 찾지 못했습니다. 미디어 목록에서 다시 연결해 주세요.`, true); }
 }
@@ -1217,7 +1226,7 @@ const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] 
 const HIDE = { soft: ['조금 흐리게', 'blur', 12], blur: ['많이 흐리게', 'blur', 6], mosaic: ['모자이크', 'mosaic', 8], none: ['가리지 않기'] };
 const CLP = { mode: 'both', hide: 'blur', pick: true, top: 5, topic: '', voice: null, vme: new Set(), words: null, wkey: '', a: null, people: null, scan: null, me: new Set(), list: null, max: 60, hard: 180, bridge: 8, trim: true, layout: 'face', cap: true, thumb: true, cut: true, file: true, one: false, keep: !!recallFace(), made: [] };
 function recallFace() { try { return JSON.parse(localStorage.getItem('hc-face')); } catch { return null; } }
-const longVideos = () => bin.map(id => A.get(id)).filter(a => a?.hasV).sort((a, b) => b.dur - a.dur);
+const longVideos = () => inBin().map(id => A.get(id)).filter(a => a?.hasV).sort((a, b) => b.dur - a.dur);
 
 /* 1. 영상을 훑어 얼굴을 모으고 같은 사람끼리 묶는다 */
 const scanFaces = () => withJob('나온 사람 찾기', async () => {
@@ -1428,7 +1437,7 @@ const askText = () => (CLP.asked = CLP.list.slice(),  `아래는 내가 출연�
 function useAnswer(t) { const L = CLP.asked?.length === CLP.list.length && CLP.asked.every(g => CLP.list.includes(g)) ? CLP.asked : CLP.list, got = []; for (const l of t.split('\n')) { const m = l.match(/^[\s*\-#>]*\[?(\d+)\s*번?\]?\s*[:.)|\-–]\s*(.*)$/); if (m && L[m[1] - 1] && !got.some(x => x[0] === +m[1])) got.push([+m[1], m[2].replace(/[*"“”]/g, '').trim()]); } if (!got.length) for (const m of t.matchAll(/(\d+)\s*번?/g)) if (L[m[1] - 1] && !got.some(x => x[0] === +m[1])) got.push([+m[1], '']); if (!got.length) return toast('답에서 번호를 찾지 못했습니다. "3: 제목"처럼 적힌 답을 붙여 넣어 주세요.', true); const pick = got.map(([n, t]) => Object.assign(L[n - 1], t ? { title: t.slice(0, 40), autoT: false } : {}, { on: true })); L.forEach(g => { if (!pick.includes(g)) g.on = false; }); CLP.list = [...pick, ...L.filter(g => !pick.includes(g))]; CLP.shown = pick.length; clipPanel(); showList(); toast(`고른 ${pick.length}편을 맨 위로 올렸습니다.`); }
 const shownG = () => CLP.list?.find(g => g.on) || CLP.list?.[0];
 function clipPanel() {
-  if (tab !== 'clip') return; const p = $('#panel'), V = longVideos(); if (CLP.a && !A.get(CLP.a)) Object.assign(CLP, { a: null, people: null, list: null, scan: null, voice: null, words: null }); const L = CLP.list, K = CLP.voice?.K, N = L ? Math.min(L.length, CLP.shown || CLP.top) : 0;
+  if (tab !== 'clip') return; const p = $('#panel'), V = longVideos(); if (CLP.a && (!A.get(CLP.a) || P.out?.includes(CLP.a))) Object.assign(CLP, { a: null, people: null, list: null, scan: null, voice: null, words: null }); const L = CLP.list, K = CLP.voice?.K, N = L ? Math.min(L.length, CLP.shown || CLP.top) : 0;
   p.innerHTML = `<h2>내가 나온 부분만 쇼츠로</h2><p class="hint">긴 영상에서 고른 사람이 말하는 부분을 찾아 세로 쇼츠로 잘라 줍니다. 얼굴과 목소리는 이 PC 안에서만 확인합니다.</p>
   ${!V.length ? '<button class="big" id="cladd">긴 영상 가져오기</button>' : `${V.length > 1 ? `<label class="sel" for="clsrc"><span>영상</span><select id="clsrc">${V.map(a => `<option value="${a.id}" ${a.id === CLP.a ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>` : ''}<button class="${CLP.people ? 'wide' : 'big'}" id="clscan">${CLP.people ? '사람 다시 찾기' : '1. 나온 사람 찾기'}</button>`}
   ${CLP.people ? `<h2>본인을 눌러 주세요</h2><p class="hint">같은 사람이 둘로 나뉘어 있으면 모두 누르세요.</p><div class="faces">${CLP.people.map((c, i) => `<button data-face="${i}" aria-pressed="${CLP.me.has(i)}" aria-label="${i + 1}번째 사람"><img src="${c.pic}" alt=""><small>약 ${fmt(c.n * CLP.scan.step, 0)}</small></button>`).join('')}</div>
@@ -1912,7 +1921,7 @@ function inboxUI() {
   if (!INB.dir) h = '<h2>받은 영상 폴더</h2><button class="wide plain" data-ib="pick">폴더 고르기</button><p class="hint">한 번 골라 두면 그 폴더에 받은 영상이 여기에 바로 뜹니다. "다운로드" 폴더 자체는 브라우저가 막으니 그 안에 폴더를 하나 만들어 고르세요.</p>';
   else if (!INB.ok) h = `<h2>받은 영상 폴더</h2><button class="wide plain" data-ib="open">"${esc(INB.dir.name)}" 폴더 열기</button><p class="hint">브라우저가 물으면 허용해 주세요. "방문할 때마다 허용"이 보이면 그것을 고르면 다음부터 묻지 않습니다.</p>`;
   else {
-    const used = new Set(bin.map(id => A.get(id)?.name)), L = INB.all ? INB.list : INB.list.slice(0, 5);
+    const used = new Set(inBin().map(id => A.get(id)?.name)), L = INB.all ? INB.list : INB.list.slice(0, 5);
     h = `<div class="ibh"><h2>받은 영상 폴더</h2><button data-ib="pick" title="지금 폴더: ${esc(INB.dir.name)}">바꾸기</button></div>` + (INB.bad ? `<p class="hint">${INB.bad}</p>` : !L.length ? `<p class="hint">"${esc(INB.dir.name)}" 폴더에 영상이 없습니다. 영상이 들어오면 바로 뜹니다.</p>` : `<div class="ibl">${L.map(x => `<button data-in="${esc(x.n)}" title="${esc(x.n)}" ${x.done && !x.wait ? '' : 'disabled'}><b>${esc(x.n)}</b><small>${x.fresh ? '<em>새 영상</em> ' : ''}${x.wait ? '넣는 중' : x.done ? `${ago(x.t)} · ${mega(x.size)}${used.has(x.n) ? ' · 넣음' : ''}` : '받는 중'}</small></button>`).join('')}</div>${INB.list.length > 5 ? `<button class="wide plain" data-ib="all">${INB.all ? '접기' : `${INB.list.length - 5}개 더 보기`}</button>` : ''}`);
   }
   if (e.innerHTML && INB.sig === h) return; INB.sig = h; e.innerHTML = h;
@@ -1975,9 +1984,9 @@ function recUI() { const b = $('#rec'); if (b) { b.classList.toggle('on', REC.on
 let hs; async function hear(a) { AC ||= new AudioContext({ sampleRate: SR }); await AC.resume(); hs?.stop(); const d = await readAt(a, 0, Math.min(a.dur, 10) * SR | 0), b = AC.createBuffer(2, d.L.length, SR); b.copyToChannel(d.L, 0); b.copyToChannel(d.R, 1); hs = AC.createBufferSource(); hs.buffer = b; hs.connect(AC.destination); hs.start(); }
 function binUI() {
   const e = $('#bin'); if (!e) return; $('#toauto').hidden = !P.main.length; $('#toclip').hidden = !longVideos().length; if (mySet()) $('#toauto').hidden = true; $('#toclip').className = mySet() ? 'wide plain' : 'wide'; $('#toclip').textContent = mySet() ? '하나씩 고르며 쇼츠 만들기' : '내가 나온 부분만 쇼츠로 만들기'; paintMine();
-  e.innerHTML = bin.filter(id => !A.get(id)?.made && !/^(AI 음성|나레이션 화면) - /.test(A.get(id)?.name || missing.get(id) || '')).map(id => { const a = A.get(id); if (!a) return `<div class="item"><i></i><div><b>${esc(missing.get(id) || '파일')}</b><small>원본을 찾을 수 없음</small></div><button data-re="${id}">연결</button></div>`; return `<div class="item" draggable="true" data-id="${id}"><i></i><div><b title="${esc(a.name)}">${esc(a.name)}</b><small>${a.kind === 'image' ? '사진' : fmt(a.dur, 0)}${a.w ? ` · ${a.w}×${a.h}` : ''}${a.prog < 1 ? ` · 분석 ${a.prog * 100 | 0}%` : ''}</small></div>${a.kind === 'audio' ? '<button data-add="a">넣기</button>' : '<button data-add="m">넣기</button><button data-add="o" title="지금 화면 위에 겹쳐 넣기">겹치기</button>'}</div>`; }).join('');
+  e.innerHTML = inBin().filter(id => !A.get(id)?.made && !/^(AI 음성|나레이션 화면) - /.test(A.get(id)?.name || missing.get(id) || '')).map(id => { const a = A.get(id); if (!a) return `<div class="item"><i></i><div><b>${esc(missing.get(id) || '파일')}</b><small>원본을 찾을 수 없음</small></div><span class="acts"><button data-re="${id}">연결</button><button data-out="${id}">빼기</button></span></div>`; return `<div class="item" draggable="true" data-id="${id}"><i></i><div><b title="${esc(a.name)}">${esc(a.name)}</b><small>${a.kind === 'image' ? '사진' : fmt(a.dur, 0)}${a.w ? ` · ${a.w}×${a.h}` : ''}${a.prog < 1 ? ` · 분석 ${a.prog * 100 | 0}%` : ''}</small></div><span class="acts">${a.kind === 'audio' ? '<button data-add="a">넣기</button>' : '<button data-add="m" title="타임라인 끝에 넣기">넣기</button><button data-add="o" title="지금 화면 위에 겹쳐 넣기">겹치기</button>'}<button data-out="${id}" title="목록과 타임라인에서 빼기. PC에 있는 파일은 지워지지 않습니다">빼기</button></span></div>`; }).join('');
   e.querySelectorAll('.item[data-id]').forEach(d => { const a = A.get(d.dataset.id); if (a.thumbs[0]) d.querySelector('i').append(Object.assign(mkCanvas(a.thumbs[0].c.width, a.thumbs[0].c.height), {})), d.querySelector('canvas').getContext('2d').drawImage(a.thumbs[Math.min(1, a.thumbs.length - 1)].c, 0, 0); d.ondragstart = x => x.dataTransfer.setData('text/asset', a.id); d.querySelectorAll('[data-add]').forEach(b => b.onclick = () => b.dataset.add === 'o' ? addOverlay(a) : b.dataset.add === 'm' ? addMain(a) : addAudio(a, a.dur > 20 ? 'bgm' : 'sfx')); });
-  e.querySelectorAll('[data-re]').forEach(b => b.onclick = () => relink(b.dataset.re));
+  e.querySelectorAll('[data-out]').forEach(b => b.onclick = () => binOut(b.dataset.out)); e.querySelectorAll('[data-re]').forEach(b => b.onclick = () => relink(b.dataset.re));
 }
 const CUT = { db: 0, min: .5, pad: .12 };
 function cutInfo() { if (!$('#cutinfo')) return; const wait = P.main.some(c => A.get(c.a)?.prog < 1); marks = P.main.length ? silences(CUT) : []; const s = marks.reduce((a, r) => a + r[1] - r[0], 0); $('#cutinfo').innerHTML = !P.main.length ? '영상을 먼저 넣어 주세요.' : wait ? '소리를 분석하고 있습니다.' : marks.length ? `<b>${marks.length}</b>곳, <b>${s.toFixed(1)}</b>초를 줄일 수 있습니다.` : '잘라 낼 무음 구간이 없습니다.'; redraw(); }

@@ -72,3 +72,4 @@ body{gap:4px;padding:0 4px 4px}header{margin:0 -4px}main{gap:4px}main>section,#t
 header input{width:240px;text-align:center}
 #capys{margin-top:4px}@media(max-width:1300px){#tools kbd,#zr{display:none}#tools{gap:2px}#tools button{padding:6px 8px}}
 #inbox{margin-top:14px}.ibh{display:flex;justify-content:space-between;align-items:center}.ibh h2{margin:0}.ibh button{min-height:32px;padding:4px 10px;font-size:13px}.ibl{display:grid;gap:4px;margin:8px 0}.ibl button{display:grid;gap:2px;text-align:left;padding:8px 10px;min-width:0}.ibl b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ibl small{color:var(--dim)}.ibl em{font-style:normal;color:var(--hot);font-weight:700}
+#bin .item{flex-wrap:wrap}#bin .item div{min-width:0}#bin .acts{flex-basis:100%;display:flex;gap:6px}#bin .acts button{flex:1;min-height:32px}

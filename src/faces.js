@@ -31,7 +31,7 @@ const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] 
 const HIDE = { soft: ['조금 흐리게', 'blur', 12], blur: ['많이 흐리게', 'blur', 6], mosaic: ['모자이크', 'mosaic', 8], none: ['가리지 않기'] };
 const CLP = { mode: 'both', hide: 'blur', pick: true, top: 5, topic: '', voice: null, vme: new Set(), words: null, wkey: '', a: null, people: null, scan: null, me: new Set(), list: null, max: 60, hard: 180, bridge: 8, trim: true, layout: 'face', cap: true, thumb: true, cut: true, file: true, one: false, keep: !!recallFace(), made: [] };
 function recallFace() { try { return JSON.parse(localStorage.getItem('hc-face')); } catch { return null; } }
-const longVideos = () => bin.map(id => A.get(id)).filter(a => a?.hasV).sort((a, b) => b.dur - a.dur);
+const longVideos = () => inBin().map(id => A.get(id)).filter(a => a?.hasV).sort((a, b) => b.dur - a.dur);
 
 /* 1. 영상을 훑어 얼굴을 모으고 같은 사람끼리 묶는다 */
 const scanFaces = () => withJob('나온 사람 찾기', async () => {
@@ -242,7 +242,7 @@ const askText = () => (CLP.asked = CLP.list.slice(),  `아래는 내가 출연�
 function useAnswer(t) { const L = CLP.asked?.length === CLP.list.length && CLP.asked.every(g => CLP.list.includes(g)) ? CLP.asked : CLP.list, got = []; for (const l of t.split('\n')) { const m = l.match(/^[\s*\-#>]*\[?(\d+)\s*번?\]?\s*[:.)|\-–]\s*(.*)$/); if (m && L[m[1] - 1] && !got.some(x => x[0] === +m[1])) got.push([+m[1], m[2].replace(/[*"“”]/g, '').trim()]); } if (!got.length) for (const m of t.matchAll(/(\d+)\s*번?/g)) if (L[m[1] - 1] && !got.some(x => x[0] === +m[1])) got.push([+m[1], '']); if (!got.length) return toast('답에서 번호를 찾지 못했습니다. "3: 제목"처럼 적힌 답을 붙여 넣어 주세요.', true); const pick = got.map(([n, t]) => Object.assign(L[n - 1], t ? { title: t.slice(0, 40), autoT: false } : {}, { on: true })); L.forEach(g => { if (!pick.includes(g)) g.on = false; }); CLP.list = [...pick, ...L.filter(g => !pick.includes(g))]; CLP.shown = pick.length; clipPanel(); showList(); toast(`고른 ${pick.length}편을 맨 위로 올렸습니다.`); }
 const shownG = () => CLP.list?.find(g => g.on) || CLP.list?.[0];
 function clipPanel() {
-  if (tab !== 'clip') return; const p = $('#panel'), V = longVideos(); if (CLP.a && !A.get(CLP.a)) Object.assign(CLP, { a: null, people: null, list: null, scan: null, voice: null, words: null }); const L = CLP.list, K = CLP.voice?.K, N = L ? Math.min(L.length, CLP.shown || CLP.top) : 0;
+  if (tab !== 'clip') return; const p = $('#panel'), V = longVideos(); if (CLP.a && (!A.get(CLP.a) || P.out?.includes(CLP.a))) Object.assign(CLP, { a: null, people: null, list: null, scan: null, voice: null, words: null }); const L = CLP.list, K = CLP.voice?.K, N = L ? Math.min(L.length, CLP.shown || CLP.top) : 0;
   p.innerHTML = `<h2>내가 나온 부분만 쇼츠로</h2><p class="hint">긴 영상에서 고른 사람이 말하는 부분을 찾아 세로 쇼츠로 잘라 줍니다. 얼굴과 목소리는 이 PC 안에서만 확인합니다.</p>
   ${!V.length ? '<button class="big" id="cladd">긴 영상 가져오기</button>' : `${V.length > 1 ? `<label class="sel" for="clsrc"><span>영상</span><select id="clsrc">${V.map(a => `<option value="${a.id}" ${a.id === CLP.a ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>` : ''}<button class="${CLP.people ? 'wide' : 'big'}" id="clscan">${CLP.people ? '사람 다시 찾기' : '1. 나온 사람 찾기'}</button>`}
   ${CLP.people ? `<h2>본인을 눌러 주세요</h2><p class="hint">같은 사람이 둘로 나뉘어 있으면 모두 누르세요.</p><div class="faces">${CLP.people.map((c, i) => `<button data-face="${i}" aria-pressed="${CLP.me.has(i)}" aria-label="${i + 1}번째 사람"><img src="${c.pic}" alt=""><small>약 ${fmt(c.n * CLP.scan.step, 0)}</small></button>`).join('')}</div>

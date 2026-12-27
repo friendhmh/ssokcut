@@ -78,6 +78,13 @@ function del() {
   const ids = new Set(sel); sel.clear();
   edit(P => { P.items = P.items.filter(i => !ids.has(i.id)); P.masks = P.masks.filter(m => !ids.has(m.id)); if (P.main.some(c => ids.has(c.id))) ripple(P, P => P.main = P.main.filter(c => !ids.has(c.id))); });
 }
+/* 미디어 목록에서 빼기: 그 파일로 만든 조각도 함께 뺀다. 원본 파일은 건드리지 않고, P.out에 적어 두므로 되돌리기로 다시 나온다 */
+const inBin = () => P.out?.length ? bin.filter(id => !P.out.includes(id)) : bin;
+function binOut(id) {
+  if (job.on) return toast('지금 하는 작업이 끝난 뒤에 빼 주세요.'); pause(); const n = P.main.filter(c => c.a === id).length + P.items.filter(i => i.a === id).length, nm = A.get(id)?.name || missing.get(id) || '파일';
+  edit(P => { (P.out ||= []).push(id); P.items = P.items.filter(i => i.a !== id); if (P.th?.c?.a === id) delete P.th; if (P.main.some(c => c.a === id)) ripple(P, P => P.main = P.main.filter(c => c.a !== id)); });
+  for (const x of [...sel]) if (!find(x)) sel.delete(x); panels(); inboxUI(); toast(`"${nm.length > 24 ? nm.slice(0, 24) + '…' : nm}" 뺐습니다.${n ? ` 타임라인에 있던 조각 ${n}개도 뺐습니다.` : ''}`, false, true);
+}
 let clip = [];
 /* 영상 조각을 복사할 때는 그 위의 자막도 함께 담는다 */
 function copy() { const lay = layMain(P); clip = [...sel].map(find).filter(x => x && x.kind !== 'mask').map(x => { const o = JSON.parse(JSON.stringify(x)), l = !x.kind && lay.find(q => q.c.id === x.id); if (l) o.with = caps().filter(c => c.t >= l.t - .05 && c.t < l.e - .05).map(c => ({ ...JSON.parse(JSON.stringify(c)), t: Math.max(0, c.t - l.t), d: Math.min(c.d, l.e - c.t) })); return o; }); if (clip.length) toast(`${clip.length}개를 복사했습니다.`); }
@@ -314,8 +321,9 @@ async function importFiles(files, dropAt = null) {
   const wasEmpty = !P.main.length && !P.items.length;
   for (const { file, handle } of files) {
     try {
-      busy(`${file.name} 불러오는 중`); const a = await loadAsset(file, { handle }); bin.push(a.id); DB.putFile(a); if (a.warn) toast(a.warn, true); panels();
-      analyse(a, () => { redraw(); if (tab === 'media') binUI(); }).then(() => { redraw(); panels(); }).catch(e => { console.warn(e); toast(`${a.name}: 소리 분석을 마치지 못했습니다.`, true); });
+      const had = inBin().map(id => A.get(id)).find(a => a && !a.made && a.name === file.name && a.file?.size === file.size && a.file.lastModified === file.lastModified); if (had && !wasEmpty && !dropAt) { toast(`이미 넣은 영상입니다: ${file.name}`); continue; }
+      busy(`${file.name} 불러오는 중`); const a = had || await loadAsset(file, { handle }); if (!had) { bin.push(a.id); DB.putFile(a); } if (a.warn) toast(a.warn, true); panels();
+      if (!had) analyse(a, () => { redraw(); if (tab === 'media') binUI(); }).then(() => { redraw(); panels(); }).catch(e => { console.warn(e); toast(`${a.name}: 소리 분석을 마치지 못했습니다.`, true); });
       if (a.kind !== 'audio' && (wasEmpty || dropAt)) { if (dropAt?.over) addOverlay(a, dropAt.t); else addMain(a, dropAt ? insertAt(dropAt.t) : undefined); } else if (dropAt) addAudio(a, a.dur > 20 ? 'bgm' : 'sfx', dropAt.t);
     } catch (e) { toast(`${file.name}: ${e.message}`, true); }
   } busy(); save();
@@ -351,7 +359,7 @@ async function dropWork(d) { await DB.run('readwrite', s => s.delete('p:' + d.P.
 function clearWork() { pause(); clearTimeout(sv); for (const id of [...A.keys()]) if (!/^(sfx|bgm):/.test(id)) A.delete(id); bin = []; missing.clear(); blocks.clear(); F.close(); P = newP(); dressMine(P); undo.length = redo.length = 0; sel.clear(); T = 0; range = [null, null]; fitted = false; }
 const missing = new Map();
 async function restore(d) {
-  clearWork(); P = fixP(d.P); bin = d.bin; for (const i of P.items) if (/^(sfx|bgm):/.test(i.a || '')) madeAsset(i.a); busy('이전 작업을 불러오는 중');
+  clearWork(); P = fixP(d.P); bin = d.bin.filter(id => !P.out?.includes(id)); delete P.out; for (const i of P.items) if (/^(sfx|bgm):/.test(i.a || '')) madeAsset(i.a); busy('이전 작업을 불러오는 중');
   for (const id of bin) { try { const f = await DB.get('file:' + id); let file = f?.blob; if (f?.handle) { if (await f.handle.queryPermission() !== 'granted') await f.handle.requestPermission(); file = await f.handle.getFile(); } if (!file) throw 0; const a = await loadAsset(file, { id, handle: f.handle, name: f.name }); analyse(a, redraw).then(() => { redraw(); panels(); }); } catch { missing.set(id, d.names?.[id] || '파일'); } }
   busy(); syncTop(); changed(); fit(); if (missing.size) { setTab('media'); toast(`원본 ${missing.size}개를 찾지 못했습니다. 미디어 목록에서 다시 연결해 주세요.`, true); }
 }

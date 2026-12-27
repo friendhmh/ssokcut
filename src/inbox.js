@@ -31,7 +31,7 @@ function inboxUI() {
   if (!INB.dir) h = '<h2>받은 영상 폴더</h2><button class="wide plain" data-ib="pick">폴더 고르기</button><p class="hint">한 번 골라 두면 그 폴더에 받은 영상이 여기에 바로 뜹니다. "다운로드" 폴더 자체는 브라우저가 막으니 그 안에 폴더를 하나 만들어 고르세요.</p>';
   else if (!INB.ok) h = `<h2>받은 영상 폴더</h2><button class="wide plain" data-ib="open">"${esc(INB.dir.name)}" 폴더 열기</button><p class="hint">브라우저가 물으면 허용해 주세요. "방문할 때마다 허용"이 보이면 그것을 고르면 다음부터 묻지 않습니다.</p>`;
   else {
-    const used = new Set(bin.map(id => A.get(id)?.name)), L = INB.all ? INB.list : INB.list.slice(0, 5);
+    const used = new Set(inBin().map(id => A.get(id)?.name)), L = INB.all ? INB.list : INB.list.slice(0, 5);
     h = `<div class="ibh"><h2>받은 영상 폴더</h2><button data-ib="pick" title="지금 폴더: ${esc(INB.dir.name)}">바꾸기</button></div>` + (INB.bad ? `<p class="hint">${INB.bad}</p>` : !L.length ? `<p class="hint">"${esc(INB.dir.name)}" 폴더에 영상이 없습니다. 영상이 들어오면 바로 뜹니다.</p>` : `<div class="ibl">${L.map(x => `<button data-in="${esc(x.n)}" title="${esc(x.n)}" ${x.done && !x.wait ? '' : 'disabled'}><b>${esc(x.n)}</b><small>${x.fresh ? '<em>새 영상</em> ' : ''}${x.wait ? '넣는 중' : x.done ? `${ago(x.t)} · ${mega(x.size)}${used.has(x.n) ? ' · 넣음' : ''}` : '받는 중'}</small></button>`).join('')}</div>${INB.list.length > 5 ? `<button class="wide plain" data-ib="all">${INB.all ? '접기' : `${INB.list.length - 5}개 더 보기`}</button>` : ''}`);
   }
   if (e.innerHTML && INB.sig === h) return; INB.sig = h; e.innerHTML = h;
